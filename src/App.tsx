@@ -50,6 +50,7 @@ import {
   SurvivorState,
   WorkbenchTool,
   ZombieEntity,
+  ZombieType,
 } from './game/types';
 
 const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v7';
@@ -178,20 +179,27 @@ function loadSavedWorld(): MutableWorld | null {
       zombies: Array.isArray(parsed.zombies)
         ? parsed.zombies
             .filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y))
-            .map((z) => ({
-              ...z,
-              hp: Math.max(1, finiteOr(z.hp, ZOMBIE_CATALOG.common.maxHp)),
-              maxHp: Math.max(1, finiteOr(z.maxHp, ZOMBIE_CATALOG.common.maxHp)),
-              speed: Math.max(8, finiteOr(z.speed, ZOMBIE_CATALOG.common.speed)),
-              walkPhase: finiteOr(z.walkPhase, 0),
-              steerPhase: finiteOr(z.steerPhase, 0),
-              hitFlash: Math.max(0, finiteOr(z.hitFlash, 0)),
-              knockVx: finiteOr(z.knockVx, 0),
-              knockVy: finiteOr(z.knockVy, 0),
-              staggerTimer: Math.max(0, finiteOr(z.staggerTimer, 0)),
-              attackCooldown: Math.max(0, finiteOr(z.attackCooldown, 0.35)),
-              attackSwing: Math.max(0, finiteOr(z.attackSwing, 0)),
-            }))
+            .map((z) => {
+              const zType: ZombieType = z.type === 'brute' ? 'brute' : 'common';
+              const zDef = ZOMBIE_CATALOG[zType];
+              return {
+                ...z,
+                type: zType,
+                hp: Math.max(1, finiteOr(z.hp, zDef.maxHp)),
+                maxHp: Math.max(1, finiteOr(z.maxHp, zDef.maxHp)),
+                speed: Math.max(8, finiteOr(z.speed, zDef.speed)),
+                walkPhase: finiteOr(z.walkPhase, 0),
+                steerPhase: finiteOr(z.steerPhase, 0),
+                facingAngle: finiteOr(z.facingAngle, Math.PI / 2),
+                hitFlash: Math.max(0, finiteOr(z.hitFlash, 0)),
+                knockVx: finiteOr(z.knockVx, 0),
+                knockVy: finiteOr(z.knockVy, 0),
+                staggerTimer: Math.max(0, finiteOr(z.staggerTimer, 0)),
+                retaliateTimer: Math.max(0, finiteOr(z.retaliateTimer, 0)),
+                attackCooldown: Math.max(0, finiteOr(z.attackCooldown, 0.35)),
+                attackSwing: Math.max(0, finiteOr(z.attackSwing, 0)),
+              };
+            })
         : [],
       loot: Array.isArray(parsed.loot) ? parsed.loot : [],
       scavengeSpots: Array.isArray(parsed.scavengeSpots)
@@ -365,32 +373,37 @@ export default function App() {
     [syncHudFromWorld]
   );
 
-  const spawnSingleZombieAt = useCallback((x: number, y: number) => {
-    const w = worldRef.current;
-    const def = ZOMBIE_CATALOG.common;
-    const speedBonus = Math.min(6, (w.day - 1) * 1.2);
-    w.zombies.push({
-      id: makeId('zmb'),
-      type: 'common',
-      x,
-      y,
-      hp: def.maxHp,
-      maxHp: def.maxHp,
-      speed: def.speed + speedBonus + (Math.random() * 3.5 - 1.75),
-      walkPhase: Math.random() * Math.PI * 2,
-      steerPhase: Math.random() * Math.PI * 2,
-      hitFlash: 0,
-      knockVx: 0,
-      knockVy: 0,
-      staggerTimer: 0,
-      attackCooldown: 0.35,
-      attackingHouse: false,
-      attackingStructureId: null,
-      attackSwing: 0,
-    });
-  }, []);
+  const spawnSingleZombieAt = useCallback(
+    (x: number, y: number, zombieType: ZombieType = 'common') => {
+      const w = worldRef.current;
+      const def = ZOMBIE_CATALOG[zombieType];
+      const speedBonus = Math.min(6, (w.day - 1) * 1.2);
+      w.zombies.push({
+        id: makeId('zmb'),
+        type: zombieType,
+        x,
+        y,
+        hp: def.maxHp,
+        maxHp: def.maxHp,
+        speed: def.speed + speedBonus + (Math.random() * 3.0 - 1.5),
+        walkPhase: Math.random() * Math.PI * 2,
+        steerPhase: Math.random() * Math.PI * 2,
+        facingAngle: Math.PI / 2,
+        hitFlash: 0,
+        knockVx: 0,
+        knockVy: 0,
+        staggerTimer: 0,
+        retaliateTimer: 0,
+        attackCooldown: 0.35,
+        attackingHouse: false,
+        attackingStructureId: null,
+        attackSwing: 0,
+      });
+    },
+    []
+  );
 
-  // Fair 1-zombie opener escalating gradually to 2 and later 3 zombies
+  // Fair 1-zombie opener escalating gradually to 2-3 zombies; brutes unlock only after 1st defense
   const spawnZombieWave = useCallback(() => {
     const w = worldRef.current;
     w.waveCount += 1;
@@ -405,12 +418,24 @@ export default function App() {
       count = 2;
     }
 
+    const hasDefensePlaced = w.structures.some((s) => s.type === 'scrap_launcher');
+    const bruteChance = hasDefensePlaced
+      ? Math.min(0.42, 0.18 + (w.day - 1) * 0.08 + Math.min(0.14, w.waveCount * 0.015))
+      : 0;
+    const maxBrutesInWave = w.day >= 2 ? 2 : 1;
+    let brutesSpawned = 0;
+
     const minX = FRONT_YARD_CONFIG.gridX + 28;
     const maxX = FRONT_YARD_CONFIG.gridX + FRONT_YARD_CONFIG.cols * FRONT_YARD_CONFIG.cellW - 28;
 
     for (let i = 0; i < count; i++) {
       const spawnX = minX + Math.random() * (maxX - minX);
-      spawnSingleZombieAt(spawnX, FRONT_YARD_CONFIG.spawnY - i * 32);
+      let zType: ZombieType = 'common';
+      if (hasDefensePlaced && brutesSpawned < maxBrutesInWave && Math.random() < bruteChance) {
+        zType = 'brute';
+        brutesSpawned += 1;
+      }
+      spawnSingleZombieAt(spawnX, FRONT_YARD_CONFIG.spawnY - i * 32, zType);
     }
 
     w.nextSpawnTimer = Math.max(
@@ -639,11 +664,12 @@ export default function App() {
   const findZombieNearPoint = (px: number, py: number, radius = 44): ZombieEntity | null => {
     const w = worldRef.current;
     let closest: ZombieEntity | null = null;
-    let bestDist = radius;
+    let bestScore = Infinity;
     for (const z of w.zombies) {
+      const extraReach = z.type === 'brute' ? 8 : 0;
       const d = Math.hypot(px - z.x, py - z.y);
-      if (d <= bestDist) {
-        bestDist = d;
+      if (d <= radius + extraReach && d < bestScore) {
+        bestScore = d;
         closest = z;
       }
     }
@@ -1059,19 +1085,30 @@ export default function App() {
             } else {
               surv.moving = false;
               if (surv.meleeCooldown <= 0) {
+                const zDef = ZOMBIE_CATALOG[target.type] ?? ZOMBIE_CATALOG.common;
+                const meleeDmg = Math.max(
+                  1,
+                  Math.round(SURVIVOR_MELEE_DAMAGE * zDef.meleeDamageFactor)
+                );
+
                 surv.meleeCooldown = SURVIVOR_MELEE_COOLDOWN;
                 surv.meleeSwing = 1;
-                target.hp -= SURVIVOR_MELEE_DAMAGE;
+                target.hp -= meleeDmg;
                 target.hitFlash = 1;
 
-                // Crisp hit-and-run knockback + brief stagger so player can step back cleanly
+                // Push away cleanly along impact vector (never pull rear-attacked zombies into survivor)
                 const kDist = Math.max(1, dist);
                 const kx = (target.x - surv.x) / kDist;
                 const ky = (target.y - surv.y) / kDist;
-                target.knockVx = kx * SURVIVOR_MELEE_KNOCKBACK;
-                target.knockVy = Math.min(-0.38, ky) * SURVIVOR_MELEE_KNOCKBACK;
-                target.staggerTimer = 0.28;
-                target.attackCooldown = Math.max(target.attackCooldown, 0.58);
+                const pushY = ky <= 0.15 ? Math.min(-0.32, ky) : ky;
+                target.knockVx = kx * SURVIVOR_MELEE_KNOCKBACK * zDef.knockbackScale;
+                target.knockVy = pushY * SURVIVOR_MELEE_KNOCKBACK * zDef.knockbackScale;
+                target.staggerTimer = 0.28 * zDef.staggerScale;
+                target.attackCooldown = Math.max(target.attackCooldown, 0.56 * zDef.staggerScale);
+
+                // Zombie immediately turns toward the survivor to retaliate (even from side/rear)
+                target.retaliateTimer = 1.65;
+                target.facingAngle = Math.atan2(surv.y - target.y, surv.x - target.x);
 
                 gameAudio.playMeleeHit();
 
@@ -1083,8 +1120,8 @@ export default function App() {
                   life: 0.5,
                   maxLife: 0.5,
                   kind: 'spark',
-                  color: '#FACC15',
-                  label: `-${SURVIVOR_MELEE_DAMAGE}`,
+                  color: target.type === 'brute' ? '#FB923C' : '#FACC15',
+                  label: `-${meleeDmg}`,
                 });
               }
             }
@@ -1157,12 +1194,18 @@ export default function App() {
 
                   const ambushCount = w.stats.elapsedSeconds >= 115 || w.day >= 2 ? 3 : 2;
                   const entryX = spot.side === 'left' ? 76 : CANVAS_WIDTH - 76;
+                  const hasDefensePlaced = w.structures.some((s) => s.type === 'scrap_launcher');
                   for (let k = 0; k < ambushCount; k++) {
                     const offsetY = (k - (ambushCount - 1) / 2) * 34;
                     const clampedY = Math.max(135, Math.min(680, spot.y + offsetY));
+                    const ambushType: ZombieType =
+                      hasDefensePlaced && w.day >= 2 && k === 0 && Math.random() < 0.22
+                        ? 'brute'
+                        : 'common';
                     spawnSingleZombieAt(
                       entryX + (spot.side === 'left' ? -k * 12 : k * 12),
-                      clampedY
+                      clampedY,
+                      ambushType
                     );
                   }
                 } else {
@@ -1345,9 +1388,10 @@ export default function App() {
           p.distanceTraveled += Math.hypot(stepX, stepY);
           p.spin += dt * 16;
 
-          const hitZombie = w.zombies.find(
-            (z) => Math.hypot(z.x - p.x, z.y - p.y) < 25
-          );
+          const hitZombie = w.zombies.find((z) => {
+            const r = (ZOMBIE_CATALOG[z.type] ?? ZOMBIE_CATALOG.common).hitRadius;
+            return Math.hypot(z.x - p.x, z.y - p.y) < r;
+          });
 
           if (hitZombie) {
             hitZombie.hp -= p.damage;
@@ -1382,31 +1426,35 @@ export default function App() {
           FRONT_YARD_CONFIG.gridX + FRONT_YARD_CONFIG.cols * FRONT_YARD_CONFIG.cellW - 20;
 
         for (const z of w.zombies) {
+          const zDef = ZOMBIE_CATALOG[z.type] ?? ZOMBIE_CATALOG.common;
           z.hitFlash = Math.max(0, z.hitFlash - dt * 5);
           z.attackCooldown = Math.max(0, z.attackCooldown - dt);
+          z.retaliateTimer = Math.max(0, z.retaliateTimer - dt);
           z.steerPhase += dt * 1.4;
 
           if (z.hp <= 0) {
             w.stats.zombiesDefeated += 1;
             gameAudio.playZombieDefeat();
-            const zDef = ZOMBIE_CATALOG.common;
             const totalDrop =
               zDef.scrapMin +
               Math.floor(Math.random() * (zDef.scrapMax - zDef.scrapMin + 1));
             const dropX = Math.max(minYardX, Math.min(maxYardX, z.x));
             const dropY = Math.max(115, Math.min(725, z.y));
 
-            const split = 2;
+            const split = z.type === 'brute' ? 3 : 2;
             for (let i = 0; i < split; i++) {
               const partAmount =
-                i === 0 ? Math.ceil(totalDrop / split) : Math.floor(totalDrop / split);
+                i === 0
+                  ? Math.ceil(totalDrop / split)
+                  : Math.max(1, Math.floor(totalDrop / split));
               const kind =
                 SCRAP_LOOT_KINDS[Math.floor(Math.random() * SCRAP_LOOT_KINDS.length)];
+              const offsetX = split === 3 ? (i - 1) * 16 : i === 0 ? -14 : 14;
               w.loot.push({
                 id: makeId('loot'),
-                x: dropX + (i === 0 ? -14 : 14),
+                x: dropX + offsetX,
                 y: dropY - 12,
-                targetY: dropY + (i === 0 ? 4 : 12),
+                targetY: dropY + (i % 2 === 0 ? 4 : 13),
                 vy: -75,
                 amount: partAmount,
                 kind,
@@ -1428,8 +1476,6 @@ export default function App() {
             continue;
           }
 
-          const zDef = ZOMBIE_CATALOG.common;
-
           // Smooth knockback impulse & decay
           if (Math.abs(z.knockVx) > 1 || Math.abs(z.knockVy) > 1) {
             z.x = Math.max(74, Math.min(CANVAS_WIDTH - 74, z.x + z.knockVx * dt));
@@ -1449,32 +1495,56 @@ export default function App() {
             z.staggerTimer = Math.max(0, z.staggerTimer - dt);
           }
 
-          // Exposure damage if survivor lingers too close to a non-staggered zombie
+          // 360-degree survivor proximity detection & retaliation (never blind on side/rear)
+          const survActive = surv.retreatTimer <= 0 && surv.hp > 0;
+          const distToSurv = Math.hypot(surv.x - z.x, surv.y - z.y);
+          const angleToSurv = Math.atan2(surv.y - z.y, surv.x - z.x);
+          if (survActive && distToSurv <= 74) {
+            z.retaliateTimer = Math.max(z.retaliateTimer, 0.95);
+          }
+
+          const strikeReach = z.type === 'brute' ? 48 : 43;
           if (
             z.staggerTimer <= 0 &&
-            surv.retreatTimer <= 0 &&
-            surv.hp > 0 &&
-            Math.hypot(z.x - surv.x, z.y - surv.y) <= 40 &&
+            survActive &&
+            distToSurv <= strikeReach &&
             z.attackCooldown <= 0
           ) {
-            z.attackCooldown = 1.05;
+            z.facingAngle = angleToSurv;
+            z.attackCooldown = z.type === 'brute' ? 0.92 : 0.96;
             z.attackSwing = 1;
             applyDamageToSurvivor(zDef.counterDamage);
           }
 
           // Check if touching any structure (including exposed Solar Panels)
           let blocking: StructureEntity | null = null;
+          let blockingCenter: { x: number; y: number } | null = null;
           for (const s of w.structures) {
             const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
-            if (Math.hypot(z.x - center.x, z.y - center.y) <= 44) {
+            const touchReach = z.type === 'brute' ? 48 : 44;
+            if (Math.hypot(z.x - center.x, z.y - center.y) <= touchReach) {
               blocking = s;
+              blockingCenter = center;
               break;
             }
           }
 
+          // Determine desired facing angle (turns toward survivor on flank/rear threat)
+          const engagingSurvivor = survActive && z.retaliateTimer > 0 && distToSurv <= 145;
+          let desiredFacing = Math.PI / 2;
+          if (engagingSurvivor) {
+            desiredFacing = angleToSurv;
+          } else if (blockingCenter) {
+            desiredFacing = Math.atan2(blockingCenter.y - z.y, blockingCenter.x - z.x);
+          }
+          const angleDiff =
+            ((desiredFacing - z.facingAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          z.facingAngle += angleDiff * Math.min(1, dt * 11);
+
           if (z.staggerTimer > 0) {
             z.attackingHouse = false;
             z.attackingStructureId = null;
+            z.attackSwing = Math.max(0, z.attackSwing - dt * 3.4);
           } else if (blocking) {
             z.attackingStructureId = blocking.id;
             z.attackingHouse = false;
@@ -1498,43 +1568,54 @@ export default function App() {
           } else {
             z.attackingHouse = false;
             z.attackingStructureId = null;
-            z.attackSwing = 0;
-
-            // Dynamic 2D steering: pull toward nearby structures (especially exposed solar panels)
-            // or weave organically toward the house porch entrance
-            let steerX = Math.sin(z.steerPhase) * 16;
-            let bestTargetX: number | null = null;
-            let bestScore = Infinity;
-
-            for (const s of w.structures) {
-              const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
-              if (center.y >= z.y - 25) {
-                const dist = Math.hypot(center.x - z.x, center.y - z.y);
-                const priorityBias = s.type === 'solar_panel' ? 0.78 : 1.0;
-                const score = dist * priorityBias;
-                if (dist < 190 && score < bestScore) {
-                  bestScore = score;
-                  bestTargetX = center.x;
-                }
-              }
+            if (z.attackSwing > 0) {
+              z.attackSwing = Math.max(0, z.attackSwing - dt * 3.4);
             }
 
-            if (bestTargetX !== null) {
-              const dx = bestTargetX - z.x;
-              if (Math.abs(dx) > 4) {
-                steerX = Math.sign(dx) * Math.min(z.speed * 0.75, Math.abs(dx) * 1.6);
-              } else {
-                steerX = 0;
+            // Dynamic 2D steering: maintain forward advance toward house while turning/pressuring
+            // any flanking or rear-attacking survivor so hit-and-run timing is mandatory
+            let steerX = Math.sin(z.steerPhase) * 16;
+            let forwardSpeed = z.speed;
+
+            if (engagingSurvivor && distToSurv > 24) {
+              const dxSurv = surv.x - z.x;
+              steerX = Math.sign(dxSurv) * Math.min(z.speed * 0.9, Math.abs(dxSurv) * 2.1);
+              // Keep advancing steadily toward the house/objective without freezing in place
+              forwardSpeed = z.speed * 0.65;
+            } else {
+              let bestTargetX: number | null = null;
+              let bestScore = Infinity;
+
+              for (const s of w.structures) {
+                const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
+                if (center.y >= z.y - 25) {
+                  const dist = Math.hypot(center.x - z.x, center.y - z.y);
+                  const priorityBias = s.type === 'solar_panel' ? 0.78 : 1.0;
+                  const score = dist * priorityBias;
+                  if (dist < 190 && score < bestScore) {
+                    bestScore = score;
+                    bestTargetX = center.x;
+                  }
+                }
               }
-            } else if (z.x < minYardX + 12) {
-              steerX = 24;
-            } else if (z.x > maxYardX - 12) {
-              steerX = -24;
+
+              if (bestTargetX !== null) {
+                const dx = bestTargetX - z.x;
+                if (Math.abs(dx) > 4) {
+                  steerX = Math.sign(dx) * Math.min(z.speed * 0.75, Math.abs(dx) * 1.6);
+                } else {
+                  steerX = 0;
+                }
+              } else if (z.x < minYardX + 12) {
+                steerX = 24;
+              } else if (z.x > maxYardX - 12) {
+                steerX = -24;
+              }
             }
 
             z.x = Math.max(74, Math.min(CANVAS_WIDTH - 74, z.x + steerX * dt));
-            z.y += z.speed * dt;
-            z.walkPhase += dt * 7;
+            z.y += forwardSpeed * dt;
+            z.walkPhase += dt * (z.type === 'brute' ? 5.6 : 7);
           }
 
           aliveZombies.push(z);

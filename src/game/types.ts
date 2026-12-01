@@ -4,7 +4,7 @@ export type StructureType = 'solar_panel' | 'scrap_launcher';
 
 export type WorkbenchTool = StructureType | 'dismantle' | null;
 
-export type ZombieType = 'common';
+export type ZombieType = 'common' | 'brute';
 
 export type AssemblyQuality = 'perfect' | 'rough';
 
@@ -47,6 +47,10 @@ export interface ZombieDefinition {
   counterDamage: number;
   scrapMin: number;
   scrapMax: number;
+  knockbackScale: number;
+  staggerScale: number;
+  meleeDamageFactor: number;
+  hitRadius: number;
 }
 
 export interface ZoneConfig {
@@ -92,6 +96,8 @@ export interface ZombieEntity {
   knockVx: number;
   knockVy: number;
   staggerTimer: number;
+  facingAngle: number;
+  retaliateTimer: number;
   attackCooldown: number;
   attackingHouse: boolean;
   attackingStructureId: string | null;

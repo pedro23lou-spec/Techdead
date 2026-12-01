@@ -841,97 +841,159 @@ function drawOriginalZombieTopDown(
   isTargeted: boolean,
   isHovered: boolean
 ) {
-  const swayX = Math.sin(z.walkPhase) * 2.2;
+  const isBrute = z.type === 'brute';
+  const scale = isBrute ? 1.3 : 1;
+  const facing = Number.isFinite(z.facingAngle) ? z.facingAngle : Math.PI / 2;
+  const facingRot = facing - Math.PI / 2;
+  const swayX = Math.sin(z.walkPhase) * (isBrute ? 1.8 : 2.2);
   const staggerTilt = z.staggerTimer > 0 ? -0.18 : 0;
-  const tilt = Math.sin(z.walkPhase) * 0.08 + staggerTilt;
-  const lungeY = z.attackSwing > 0 ? Math.sin(z.attackSwing * Math.PI) * 7 : 0;
+  const tilt = Math.sin(z.walkPhase) * (isBrute ? 0.06 : 0.08) + staggerTilt;
+  const lungeDist = z.attackSwing > 0 ? Math.sin(z.attackSwing * Math.PI) * (isBrute ? 9 : 7) : 0;
+  const lungeX = Math.cos(facing) * lungeDist;
+  const lungeY = Math.sin(facing) * lungeDist;
 
   ctx.save();
-  ctx.translate(z.x + swayX, z.y + lungeY);
+  ctx.translate(z.x + swayX + lungeX, z.y + lungeY);
 
   if (isTargeted || isHovered) {
     ctx.strokeStyle = isTargeted ? '#DC2626' : 'rgba(241, 245, 249, 0.8)';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = isBrute ? 2.8 : 2.4;
     ctx.setLineDash([5, 4]);
     ctx.beginPath();
-    ctx.arc(0, 2, 25, 0, Math.PI * 2);
+    ctx.arc(0, 2, isBrute ? 32 : 25, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
 
-  ctx.fillStyle = 'rgba(16, 22, 17, 0.3)';
+  ctx.fillStyle = isBrute ? 'rgba(12, 18, 13, 0.36)' : 'rgba(16, 22, 17, 0.3)';
   ctx.beginPath();
-  ctx.ellipse(2, 4, 20, 15, 0, 0, Math.PI * 2);
+  ctx.ellipse(2, 4, 20 * scale, 15 * scale, 0, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.save();
-  ctx.rotate(tilt);
+  ctx.rotate(facingRot + tilt);
+  if (isBrute) {
+    ctx.scale(scale, scale);
+  }
 
-  const skinColor = z.hitFlash > 0 ? '#FCA5A5' : '#769D63';
-  const jacketColor = z.hitFlash > 0 ? '#F87171' : '#7C4B42';
+  const skinColor =
+    z.hitFlash > 0 ? '#FCA5A5' : isBrute ? '#5E7F52' : '#769D63';
+  const jacketColor =
+    z.hitFlash > 0 ? '#F87171' : isBrute ? '#4A2B29' : '#7C4B42';
 
   const armReach = Math.sin(z.walkPhase * 1.1) * 3;
   ctx.fillStyle = skinColor;
   ctx.strokeStyle = INK;
-  ctx.lineWidth = 2.4;
-  roundRectPath(ctx, -18, 4 + armReach, 8, 20, 4);
-  ctx.fill();
-  ctx.stroke();
-  roundRectPath(ctx, 10, 4 - armReach, 8, 20, 4);
-  ctx.fill();
-  ctx.stroke();
+  ctx.lineWidth = isBrute ? 2.3 : 2.4;
 
-  // Tattered survival shirt shoulders
-  ctx.fillStyle = jacketColor;
-  roundRectPath(ctx, -19, -11, 38, 22, 9);
-  ctx.fill();
-  ctx.stroke();
+  if (isBrute) {
+    // Thicker muscular arms reaching forward
+    roundRectPath(ctx, -21, 3 + armReach, 10, 22, 4.5);
+    ctx.fill();
+    ctx.stroke();
+    roundRectPath(ctx, 11, 3 - armReach, 10, 22, 4.5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Heavy broad coat shoulders with torn collar accents
+    ctx.fillStyle = jacketColor;
+    roundRectPath(ctx, -22, -13, 44, 24, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = z.hitFlash > 0 ? '#EF4444' : '#311C1B';
+    roundRectPath(ctx, -18, -10, 12, 15, 4);
+    ctx.fill();
+    roundRectPath(ctx, 6, -10, 12, 15, 4);
+    ctx.fill();
+  } else {
+    roundRectPath(ctx, -18, 4 + armReach, 8, 20, 4);
+    ctx.fill();
+    ctx.stroke();
+    roundRectPath(ctx, 10, 4 - armReach, 8, 20, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Tattered survival shirt shoulders
+    ctx.fillStyle = jacketColor;
+    roundRectPath(ctx, -19, -11, 38, 22, 9);
+    ctx.fill();
+    ctx.stroke();
+  }
 
   // Bare original zombie head (NO hat, NO helmet, NO object on head)
   ctx.fillStyle = skinColor;
   ctx.beginPath();
-  ctx.arc(0, 0, 14.5, 0, Math.PI * 2);
+  ctx.arc(0, 0, isBrute ? 15.5 : 14.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#E2E8F0';
+  if (isBrute) {
+    // Pronounced scarred brow & wild hair tufts (100% bare head, no headgear)
+    ctx.strokeStyle = '#364E2D';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-7, 2.5);
+    ctx.lineTo(-2, 4);
+    ctx.moveTo(7, 2.5);
+    ctx.lineTo(2, 4);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = isBrute ? '#FEF08A' : '#E2E8F0';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = isBrute ? 2.1 : 2.4;
   ctx.beginPath();
-  ctx.arc(-5, 6.5, 4, 0, Math.PI * 2);
-  ctx.arc(5, 7, 3.4, 0, Math.PI * 2);
+  ctx.arc(-5, 6.5, isBrute ? 4.2 : 4, 0, Math.PI * 2);
+  ctx.arc(5, 7, isBrute ? 3.8 : 3.4, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
   ctx.fillStyle = INK;
   ctx.beginPath();
-  ctx.arc(-5, 7.6, 1.6, 0, Math.PI * 2);
-  ctx.arc(5, 8, 1.4, 0, Math.PI * 2);
+  ctx.arc(-5, 7.6, 1.7, 0, Math.PI * 2);
+  ctx.arc(5, 8, 1.5, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = '#283618';
-  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = isBrute ? '#1F2D14' : '#283618';
+  ctx.lineWidth = isBrute ? 2.5 : 2.2;
   ctx.beginPath();
   ctx.moveTo(-4, -8);
-  ctx.lineTo(-6.5, -13);
+  ctx.lineTo(-6.5, -13.5);
   ctx.moveTo(0, -9);
-  ctx.lineTo(0, -14.5);
+  ctx.lineTo(0, -15.5);
   ctx.moveTo(4, -8);
-  ctx.lineTo(6.5, -13);
+  ctx.lineTo(6.5, -13.5);
+  if (isBrute) {
+    ctx.moveTo(-8, -5);
+    ctx.lineTo(-11.5, -9.5);
+    ctx.moveTo(8, -5);
+    ctx.lineTo(11.5, -9.5);
+  }
   ctx.stroke();
 
   ctx.restore();
 
   if (z.hp < z.maxHp) {
     const ratio = Math.max(0, z.hp / z.maxHp);
-    const barW = 40;
+    const barW = isBrute ? 52 : 40;
+    const barY = isBrute ? -37 : -29;
     ctx.fillStyle = 'rgba(241, 237, 228, 0.92)';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 1.6;
-    roundRectPath(ctx, -barW / 2, -29, barW, 6, 3);
+    roundRectPath(ctx, -barW / 2, barY, barW, isBrute ? 7 : 6, 3);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#DC2626';
-    roundRectPath(ctx, -barW / 2 + 1.2, -27.8, Math.max(0, (barW - 2.4) * ratio), 3.6, 2);
+    ctx.fillStyle = isBrute ? '#EA580C' : '#DC2626';
+    roundRectPath(
+      ctx,
+      -barW / 2 + 1.2,
+      barY + 1.2,
+      Math.max(0, (barW - 2.4) * ratio),
+      isBrute ? 4.6 : 3.6,
+      2
+    );
     ctx.fill();
   }
 
