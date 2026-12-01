@@ -8,6 +8,21 @@ export type ZombieType = 'common';
 
 export type AssemblyQuality = 'perfect' | 'rough';
 
+export type DeathCause = 'house_breached' | 'survivor_killed';
+
+export type WeaponTargetingPattern =
+  | 'cone-frontal-curto'
+  | 'linha-reta-longa'
+  | 'disparo-lateral';
+
+export interface WeaponTargetingConfig {
+  pattern: WeaponTargetingPattern;
+  maxTilesForward: number;
+  maxLateralTiles?: number;
+  halfAngleRad: number;
+  canRotate: boolean;
+}
+
 export interface StructureDefinition {
   id: StructureType;
   name: string;
@@ -19,6 +34,7 @@ export interface StructureDefinition {
   fireInterval: number;
   damage: number;
   minigameDuration: number;
+  targeting?: WeaponTargetingConfig;
 }
 
 export interface ZombieDefinition {
@@ -28,6 +44,7 @@ export interface ZombieDefinition {
   speed: number;
   structureDps: number;
   houseDps: number;
+  counterDamage: number;
   scrapMin: number;
   scrapMax: number;
 }
@@ -54,6 +71,7 @@ export interface StructureEntity {
   maxHp: number;
   quality: AssemblyQuality;
   powered: boolean;
+  aimAngle: number;
   cooldown: number;
   recoil: number;
   energyTickAcc: number;
@@ -63,13 +81,18 @@ export interface StructureEntity {
 export interface ZombieEntity {
   id: string;
   type: ZombieType;
-  col: number;
+  x: number;
   y: number;
   hp: number;
   maxHp: number;
   speed: number;
   walkPhase: number;
+  steerPhase: number;
   hitFlash: number;
+  knockVx: number;
+  knockVy: number;
+  staggerTimer: number;
+  attackCooldown: number;
   attackingHouse: boolean;
   attackingStructureId: string | null;
   attackSwing: number;
@@ -77,10 +100,12 @@ export interface ZombieEntity {
 
 export interface ProjectileEntity {
   id: string;
-  col: number;
   x: number;
   y: number;
+  vx: number;
   vy: number;
+  distanceTraveled: number;
+  maxRange: number;
   damage: number;
   spin: number;
 }
@@ -103,6 +128,7 @@ export interface ScavengeSpot {
   id: string;
   x: number;
   y: number;
+  side: 'left' | 'right';
   kind: 'crate' | 'bush' | 'bin';
   cooldown: number;
   maxCooldown: number;
@@ -115,7 +141,7 @@ export interface FloatingEffect {
   vy: number;
   life: number;
   maxLife: number;
-  kind: 'energy' | 'scrap' | 'spark' | 'dust' | 'heal';
+  kind: 'energy' | 'scrap' | 'spark' | 'dust' | 'heal' | 'alert';
   color: string;
   label?: string;
 }
@@ -143,6 +169,11 @@ export type SurvivorTask =
       kind: 'scavenge';
       spotId: string;
       progress: number;
+    }
+  | {
+      kind: 'move';
+      x: number;
+      y: number;
     };
 
 export interface SurvivorState {
@@ -150,6 +181,10 @@ export interface SurvivorState {
   y: number;
   homeX: number;
   homeY: number;
+  hp: number;
+  maxHp: number;
+  retreatTimer: number;
+  hurtFlash: number;
   angle: number;
   walkPhase: number;
   moving: boolean;
@@ -175,6 +210,7 @@ export interface GameStats {
   structuresBuilt: number;
   perfectAssemblies: number;
   scrapCollected: number;
+  deathCause?: DeathCause;
 }
 
 export interface SavedGameState {
@@ -187,6 +223,8 @@ export interface SavedGameState {
   energy: number;
   scrap: number;
   houseHp: number;
+  survivorHp: number;
+  survivorRetreatTimer: number;
   structures: StructureEntity[];
   zombies: ZombieEntity[];
   loot: LootEntity[];

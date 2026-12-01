@@ -14,19 +14,28 @@ import {
   INITIAL_ENERGY,
   INITIAL_SCRAP,
   MAX_ENERGY,
+  SCAVENGE_AMBUSH_UNLOCK_SECONDS,
   SCAVENGE_DURATION,
+  SCAVENGE_SCRAP_MAX,
+  SCAVENGE_SCRAP_MIN,
   STRUCTURE_CATALOG,
+  SURVIVOR_MAX_HP,
   SURVIVOR_MELEE_COOLDOWN,
   SURVIVOR_MELEE_DAMAGE,
+  SURVIVOR_MELEE_KNOCKBACK,
   SURVIVOR_MELEE_RANGE,
+  SURVIVOR_RETREAT_SECONDS,
+  SURVIVOR_RETREAT_THRESHOLD,
   ZOMBIE_CATALOG,
   createInitialScavengeSpots,
   getCellCenter,
   getCellFromPoint,
 } from './game/catalog';
 import { renderGameScene } from './game/renderer';
+import { acquireWeaponTarget, clampAimAngle } from './game/targeting';
 import {
   AssemblyQuality,
+  DeathCause,
   FloatingEffect,
   GameStats,
   LootEntity,
@@ -41,7 +50,7 @@ import {
   ZombieEntity,
 } from './game/types';
 
-const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v4';
+const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v6';
 const SCRAP_LOOT_KINDS: ScrapLootKind[] = ['bolt', 'spring', 'gear'];
 
 interface MutableWorld {
@@ -75,7 +84,7 @@ function createFreshWorld(): MutableWorld {
     time: 0,
     day: 1,
     dayTimer: DAY_DURATION,
-    nextSpawnTimer: 2.0, // primeiro zumbi entra logo no início da partida
+    nextSpawnTimer: 2.0,
     waveCount: 0,
     energy: INITIAL_ENERGY,
     scrap: INITIAL_SCRAP,
@@ -94,6 +103,10 @@ function createFreshWorld(): MutableWorld {
       y: 766,
       homeX: CANVAS_WIDTH / 2,
       homeY: 766,
+      hp: SURVIVOR_MAX_HP,
+      maxHp: SURVIVOR_MAX_HP,
+      retreatTimer: 0,
+      hurtFlash: 0,
       angle: -Math.PI / 2,
       walkPhase: 0,
       moving: false,
@@ -118,9 +131,14 @@ function loadSavedWorld(): MutableWorld | null {
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedGameState;
-    if (!parsed || parsed.version !== 4 || parsed.houseHp <= 0) return null;
+    if (!parsed || parsed.version !== 6 || parsed.houseHp <= 0 || parsed.survivorHp <= 0) {
+      return null;
+    }
 
     const fresh = createFreshWorld();
+    fresh.survivor.hp = parsed.survivorHp ?? SURVIVOR_MAX_HP;
+    fresh.survivor.retreatTimer = parsed.survivorRetreatTimer ?? 0;
+
     return {
       ...fresh,
       day: parsed.day,
@@ -131,7 +149,12 @@ function loadSavedWorld(): MutableWorld | null {
       scrap: parsed.scrap,
       houseHp: parsed.houseHp,
       structures: parsed.structures ?? [],
-      zombies: parsed.zombies ?? [],
+      zombies: (parsed.zombies ?? []).map((z) => ({
+        ...z,
+        knockVx: z.knockVx ?? 0,
+        knockVy: z.knockVy ?? 0,
+        staggerTimer: z.staggerTimer ?? 0,
+      })),
       loot: parsed.loot ?? [],
       scavengeSpots: parsed.scavengeSpots ?? createInitialScavengeSpots(),
       stats: parsed.stats ?? fresh.stats,
@@ -183,6 +206,8 @@ export default function App() {
       scrap: w.scrap,
       houseHp: w.houseHp,
       houseUnderAttack: false,
+      survivorHp: w.survivor.hp,
+      survivorRetreatTimer: w.survivor.retreatTimer,
       day: w.day,
       elapsedSeconds: w.stats.elapsedSeconds,
       buildBusy: false,
@@ -240,54 +265,88 @@ export default function App() {
       scrap: w.scrap,
       houseHp: w.houseHp,
       houseUnderAttack: w.houseUnderAttack,
+      survivorHp: w.survivor.hp,
+      survivorRetreatTimer: w.survivor.retreatTimer,
       day: w.day,
       elapsedSeconds: w.stats.elapsedSeconds,
       buildBusy: isBuildBusy,
     });
   }, []);
 
-  // Gradual 1-to-2 zombie wave spawner (single original common zombie type)
+  const triggerPermadeath = useCallback(
+    (cause: DeathCause) => {
+      const w = worldRef.current;
+      try {
+        localStorage.removeItem(SAVE_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      gameAudio.playGameOver();
+      setSelectedTool(null);
+      setActiveMinigame(null);
+      setGameOverStats({ ...w.stats, deathCause: cause });
+      syncHudFromWorld();
+    },
+    [syncHudFromWorld]
+  );
+
+  const spawnSingleZombieAt = useCallback((x: number, y: number) => {
+    const w = worldRef.current;
+    const def = ZOMBIE_CATALOG.common;
+    const speedBonus = Math.min(6, (w.day - 1) * 1.2);
+    w.zombies.push({
+      id: makeId('zmb'),
+      type: 'common',
+      x,
+      y,
+      hp: def.maxHp,
+      maxHp: def.maxHp,
+      speed: def.speed + speedBonus + (Math.random() * 3.5 - 1.75),
+      walkPhase: Math.random() * Math.PI * 2,
+      steerPhase: Math.random() * Math.PI * 2,
+      hitFlash: 0,
+      knockVx: 0,
+      knockVy: 0,
+      staggerTimer: 0,
+      attackCooldown: 0.35,
+      attackingHouse: false,
+      attackingStructureId: null,
+      attackSwing: 0,
+    });
+  }, []);
+
+  // Fair 1-zombie opener escalating gradually to 2 and later 3 zombies
   const spawnZombieWave = useCallback(() => {
     const w = worldRef.current;
     w.waveCount += 1;
 
-    // Gradual escalation: 1 zombie at first; transitions smoothly to 2 simultaneous zombies
-    const unlockedDouble = w.stats.zombiesDefeated >= 3 || w.stats.elapsedSeconds >= 45;
-    const count = unlockedDouble ? 2 : 1;
+    const unlockedDouble = w.stats.zombiesDefeated >= 3 || w.stats.elapsedSeconds >= 52;
+    const unlockedTriple = w.day >= 2 || w.stats.elapsedSeconds >= 135;
 
-    const allCols = Array.from({ length: FRONT_YARD_CONFIG.cols }, (_, i) => i);
-    for (let i = allCols.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [allCols[i], allCols[j]] = [allCols[j], allCols[i]];
+    let count = 1;
+    if (unlockedTriple && (w.day >= 3 || Math.random() < 0.45)) {
+      count = 3;
+    } else if (unlockedDouble) {
+      count = 2;
     }
 
-    const def = ZOMBIE_CATALOG.common;
-    const speedBonus = Math.min(5, (w.day - 1) * 1.1);
+    const minX = FRONT_YARD_CONFIG.gridX + 28;
+    const maxX = FRONT_YARD_CONFIG.gridX + FRONT_YARD_CONFIG.cols * FRONT_YARD_CONFIG.cellW - 28;
 
     for (let i = 0; i < count; i++) {
-      w.zombies.push({
-        id: makeId('zmb'),
-        type: 'common',
-        col: allCols[i],
-        y: FRONT_YARD_CONFIG.spawnY - i * 24,
-        hp: def.maxHp,
-        maxHp: def.maxHp,
-        speed: def.speed + speedBonus + (Math.random() * 3 - 1.5),
-        walkPhase: Math.random() * Math.PI * 2,
-        hitFlash: 0,
-        attackingHouse: false,
-        attackingStructureId: null,
-        attackSwing: 0,
-      });
+      const spawnX = minX + Math.random() * (maxX - minX);
+      spawnSingleZombieAt(spawnX, FRONT_YARD_CONFIG.spawnY - i * 32);
     }
 
-    // Fair pacing: ~12.5s early, gradually tightening down to ~8.5s later
-    w.nextSpawnTimer = Math.max(8.5, 13.0 - (w.day - 1) * 0.9 - Math.min(2.5, w.waveCount * 0.2));
-  }, []);
+    w.nextSpawnTimer = Math.max(
+      8.5,
+      14.5 - (w.day - 1) * 0.9 - Math.min(2.6, w.waveCount * 0.2)
+    );
+  }, [spawnSingleZombieAt]);
 
   const handleSave = useCallback(() => {
     const w = worldRef.current;
-    if (w.houseHp <= 0) return;
+    if (w.houseHp <= 0 || w.survivor.hp <= 0) return;
 
     let saveScrap = w.scrap;
     if (w.survivor.task?.kind === 'build') {
@@ -295,7 +354,7 @@ export default function App() {
     }
 
     const payload: SavedGameState = {
-      version: 4,
+      version: 6,
       zone: 'front',
       day: w.day,
       dayTimer: w.dayTimer,
@@ -304,6 +363,8 @@ export default function App() {
       energy: w.energy,
       scrap: saveScrap,
       houseHp: w.houseHp,
+      survivorHp: w.survivor.hp,
+      survivorRetreatTimer: w.survivor.retreatTimer,
       structures: w.structures,
       zombies: w.zombies,
       loot: w.loot,
@@ -382,6 +443,7 @@ export default function App() {
             maxHp,
             quality,
             powered: true,
+            aimAngle: -Math.PI / 2,
             cooldown: 0.3,
             recoil: 0,
             energyTickAcc: 0,
@@ -443,6 +505,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (activeMinigameRef.current || gameOverStats) return;
+      if (worldRef.current.survivor.retreatTimer > 0) return;
       if (e.key === 'Escape') {
         handleCancelAction();
       } else if (e.key === '1') {
@@ -473,8 +536,7 @@ export default function App() {
     let closest: ZombieEntity | null = null;
     let bestDist = radius;
     for (const z of w.zombies) {
-      const zx = getCellCenter(FRONT_YARD_CONFIG, 0, z.col).x;
-      const d = Math.hypot(px - zx, py - z.y);
+      const d = Math.hypot(px - z.x, py - z.y);
       if (d <= bestDist) {
         bestDist = d;
         closest = z;
@@ -487,14 +549,17 @@ export default function App() {
     const pt = toCanvasPoint(e.clientX, e.clientY);
     if (!pt) return;
     const w = worldRef.current;
+    const retreating = w.survivor.retreatTimer > 0;
 
     const lootHit = w.loot.find((item) => Math.hypot(pt.x - item.x, pt.y - item.y) <= 30);
-    const zombieHit = !selectedToolRef.current ? findZombieNearPoint(pt.x, pt.y, 44) : null;
-    const spotHit = !selectedToolRef.current
-      ? w.scavengeSpots.find(
-          (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 32
-        ) ?? null
-      : null;
+    const zombieHit =
+      !selectedToolRef.current && !retreating ? findZombieNearPoint(pt.x, pt.y, 44) : null;
+    const spotHit =
+      !selectedToolRef.current && !retreating
+        ? w.scavengeSpots.find(
+            (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 32
+          ) ?? null
+        : null;
 
     const cell = getCellFromPoint(FRONT_YARD_CONFIG, pt.x, pt.y);
     const structHit = cell
@@ -511,9 +576,9 @@ export default function App() {
 
     if (lootHit || zombieHit || spotHit) {
       setCursorStyle('pointer');
-    } else if (selectedToolRef.current && cell) {
+    } else if (selectedToolRef.current && cell && !retreating) {
       setCursorStyle('crosshair');
-    } else if (!selectedToolRef.current && structHit && structHit.hp < structHit.maxHp) {
+    } else if (!selectedToolRef.current && !retreating && structHit && structHit.hp < structHit.maxHp) {
       setCursorStyle('pointer');
     } else {
       setCursorStyle('default');
@@ -537,9 +602,9 @@ export default function App() {
     if (!pt) return;
     const w = worldRef.current;
 
-    // 1. Collect metallic scrap drops on the ground
+    // 1. Collect dropped scrap (player can always grab dropped scrap even while survivor recovers indoors)
     const lootIndex = w.loot.findIndex(
-      (item) => Math.hypot(pt.x - item.x, pt.y - item.y) <= 36
+      (item) => Math.hypot(pt.x - item.x, pt.y - item.y) <= 42
     );
     if (lootIndex !== -1) {
       const item = w.loot[lootIndex];
@@ -562,12 +627,17 @@ export default function App() {
       return;
     }
 
+    // If survivor is retreating inside the house for 60s, no yard actions are allowed
+    if (w.survivor.retreatTimer > 0) {
+      return;
+    }
+
     const tool = selectedToolRef.current;
     const isBuildingBusy =
       w.survivor.working &&
       (w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair');
 
-    // 2. When idle (no workbench tool selected): allow direct melee attack on zombie, border scavenge, or repair!
+    // 2. Idle actions: tactical melee strike, risky lateral scavenge, structure repair, or move/reposition
     if (!tool && !isBuildingBusy) {
       const targetZombie = findZombieNearPoint(pt.x, pt.y, 48);
       if (targetZombie) {
@@ -583,7 +653,7 @@ export default function App() {
       }
 
       const targetSpot = w.scavengeSpots.find(
-        (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 36
+        (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 38
       );
       if (targetSpot) {
         if (w.survivor.task?.kind === 'build') {
@@ -599,15 +669,13 @@ export default function App() {
     }
 
     const cell = getCellFromPoint(FRONT_YARD_CONFIG, pt.x, pt.y);
-    if (!cell) return;
-
-    const existing = w.structures.find(
-      (s) => s.row === cell.row && s.col === cell.col
-    );
+    const existing = cell
+      ? w.structures.find((s) => s.row === cell.row && s.col === cell.col)
+      : undefined;
 
     // 3. Dismantle
     if (tool === 'dismantle') {
-      if (!existing || w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair') return;
+      if (!cell || !existing || w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair') return;
       const def = STRUCTURE_CATALOG[existing.type];
       const refund =
         existing.hp >= def.baseHp
@@ -638,7 +706,7 @@ export default function App() {
 
     // 4. Build structure
     if (tool === 'solar_panel' || tool === 'scrap_launcher') {
-      if (existing || w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair') return;
+      if (!cell || existing || w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair') return;
       const def = STRUCTURE_CATALOG[tool];
       if (w.scrap < def.scrapCost) {
         gameAudio.playTimingMiss();
@@ -674,6 +742,20 @@ export default function App() {
       w.survivor.moving = true;
       gameAudio.playPlaceOrder();
       syncHudFromWorld();
+      return;
+    }
+
+    // 6. Tactical click-to-move / step back ("bater e recuar") when no tool is selected
+    if (!tool && !isBuildingBusy && pt.y >= 100 && pt.y <= 810) {
+      if (w.survivor.task?.kind === 'build') {
+        w.scrap += w.survivor.task.reservedScrap;
+      }
+      const moveX = Math.max(76, Math.min(CANVAS_WIDTH - 76, pt.x));
+      const moveY = pt.y >= 746 ? w.survivor.homeY : Math.max(116, Math.min(766, pt.y));
+      w.survivor.working = false;
+      w.survivor.task = { kind: 'move', x: moveX, y: moveY };
+      w.survivor.moving = true;
+      syncHudFromWorld();
     }
   };
 
@@ -683,6 +765,60 @@ export default function App() {
     let lastTime = performance.now();
     let hudSyncAcc = 0;
 
+    const applyDamageToSurvivor = (amount: number) => {
+      const w = worldRef.current;
+      const surv = w.survivor;
+      if (surv.retreatTimer > 0 || surv.hp <= 0) return;
+
+      surv.hp = Math.max(0, surv.hp - amount);
+      surv.hurtFlash = 1;
+      gameAudio.playSurvivorHurt();
+
+      w.effects.push({
+        id: makeId('fx'),
+        x: surv.x,
+        y: surv.y - 22,
+        vy: -26,
+        life: 0.75,
+        maxLife: 0.75,
+        kind: 'alert',
+        color: '#EF4444',
+        label: `-${amount} HP`,
+      });
+
+      if (surv.hp <= 0) {
+        surv.hp = 0;
+        triggerPermadeath('survivor_killed');
+        return;
+      }
+
+      // Critical wound triggers mandatory 60s retreat inside the house
+      if (surv.hp <= SURVIVOR_RETREAT_THRESHOLD) {
+        if (surv.task?.kind === 'build') {
+          w.scrap += surv.task.reservedScrap;
+        }
+        surv.task = null;
+        surv.moving = false;
+        surv.working = false;
+        surv.retreatTimer = SURVIVOR_RETREAT_SECONDS;
+        surv.x = surv.homeX;
+        surv.y = surv.homeY;
+        setSelectedTool(null);
+        gameAudio.playSurvivorRetreat();
+        w.effects.push({
+          id: makeId('fx'),
+          x: surv.homeX,
+          y: surv.homeY - 24,
+          vy: -22,
+          life: 1.8,
+          maxLife: 1.8,
+          kind: 'alert',
+          color: '#F59E0B',
+          label: 'Ferido! Recuo de 60s',
+        });
+      }
+    };
+
     const frame = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
@@ -690,14 +826,15 @@ export default function App() {
       const w = worldRef.current;
       w.time += dt;
 
-      const paused = Boolean(activeMinigameRef.current) || w.houseHp <= 0;
+      const paused =
+        Boolean(activeMinigameRef.current) || w.houseHp <= 0 || w.survivor.hp <= 0;
 
       if (!paused) {
         w.stats.elapsedSeconds += dt;
         w.houseAttackFlash = Math.max(0, w.houseAttackFlash - dt * 3);
         w.houseHitSoundCooldown = Math.max(0, w.houseHitSoundCooldown - dt);
 
-        // Day progression & gradual wave spawning (starts immediately!)
+        // Day progression & gradual wave spawning
         w.dayTimer -= dt;
         if (w.dayTimer <= 0) {
           w.day += 1;
@@ -717,12 +854,32 @@ export default function App() {
           }
         }
 
-        // Top-down survivor movement, melee combat, scavenging, and building
+        // Survivor state & tasks
         const surv = w.survivor;
         surv.meleeCooldown = Math.max(0, surv.meleeCooldown - dt);
         surv.meleeSwing = Math.max(0, surv.meleeSwing - dt * 5);
+        surv.hurtFlash = Math.max(0, surv.hurtFlash - dt * 3.5);
 
-        if (surv.task?.kind === 'build' || surv.task?.kind === 'repair') {
+        if (surv.retreatTimer > 0) {
+          surv.retreatTimer = Math.max(0, surv.retreatTimer - dt);
+          if (surv.retreatTimer === 0) {
+            surv.hp = Math.max(surv.hp, 75);
+            surv.x = surv.homeX;
+            surv.y = surv.homeY;
+            surv.angle = -Math.PI / 2;
+            w.effects.push({
+              id: makeId('fx'),
+              x: surv.homeX,
+              y: surv.homeY - 26,
+              vy: -24,
+              life: 1.3,
+              maxLife: 1.3,
+              kind: 'heal',
+              color: '#10B981',
+              label: 'Sobrevivente Recuperado',
+            });
+          }
+        } else if (surv.task?.kind === 'build' || surv.task?.kind === 'repair') {
           const cellCenter = getCellCenter(
             FRONT_YARD_CONFIG,
             surv.task.row,
@@ -735,12 +892,12 @@ export default function App() {
           const dist = Math.hypot(dx, dy);
 
           if (dist > 6) {
-            const speed = 325;
+            const speed = 290;
             surv.x += (dx / dist) * speed * dt;
             surv.y += (dy / dist) * speed * dt;
             surv.angle = Math.atan2(dy, dx);
             surv.moving = true;
-            surv.walkPhase += dt * 14;
+            surv.walkPhase += dt * 13;
           } else {
             surv.x = targetX;
             surv.y = targetY;
@@ -764,20 +921,18 @@ export default function App() {
             surv.task = null;
             surv.moving = false;
           } else {
-            const zx = getCellCenter(FRONT_YARD_CONFIG, 0, target.col).x;
-            const zy = target.y;
-            const dx = zx - surv.x;
-            const dy = zy - surv.y;
+            const dx = target.x - surv.x;
+            const dy = target.y - surv.y;
             const dist = Math.hypot(dx, dy);
 
             surv.angle = Math.atan2(dy, dx);
 
             if (dist > SURVIVOR_MELEE_RANGE - 6) {
-              const speed = 340;
+              const speed = 320;
               surv.x += (dx / dist) * speed * dt;
               surv.y += (dy / dist) * speed * dt;
               surv.moving = true;
-              surv.walkPhase += dt * 15;
+              surv.walkPhase += dt * 14;
             } else {
               surv.moving = false;
               if (surv.meleeCooldown <= 0) {
@@ -785,16 +940,25 @@ export default function App() {
                 surv.meleeSwing = 1;
                 target.hp -= SURVIVOR_MELEE_DAMAGE;
                 target.hitFlash = 1;
-                target.y = Math.max(FRONT_YARD_CONFIG.spawnY, target.y - 8);
+
+                // Crisp hit-and-run knockback + brief stagger so player can step back cleanly
+                const kDist = Math.max(1, dist);
+                const kx = (target.x - surv.x) / kDist;
+                const ky = (target.y - surv.y) / kDist;
+                target.knockVx = kx * SURVIVOR_MELEE_KNOCKBACK;
+                target.knockVy = Math.min(-0.38, ky) * SURVIVOR_MELEE_KNOCKBACK;
+                target.staggerTimer = 0.28;
+                target.attackCooldown = Math.max(target.attackCooldown, 0.58);
+
                 gameAudio.playMeleeHit();
 
                 w.effects.push({
                   id: makeId('fx'),
-                  x: zx,
-                  y: zy - 16,
+                  x: target.x,
+                  y: target.y - 16,
                   vy: -24,
-                  life: 0.55,
-                  maxLife: 0.55,
+                  life: 0.5,
+                  maxLife: 0.5,
                   kind: 'spark',
                   color: '#FACC15',
                   label: `-${SURVIVOR_MELEE_DAMAGE}`,
@@ -809,7 +973,7 @@ export default function App() {
             surv.task = null;
             surv.working = false;
           } else {
-            const offsetSide = spot.x < CANVAS_WIDTH / 2 ? 32 : -32;
+            const offsetSide = spot.side === 'left' ? 32 : -32;
             const tx = spot.x + offsetSide;
             const ty = spot.y;
             const dx = tx - surv.x;
@@ -817,13 +981,13 @@ export default function App() {
             const dist = Math.hypot(dx, dy);
 
             if (dist > 7) {
-              const speed = 315;
+              const speed = 305;
               surv.x += (dx / dist) * speed * dt;
               surv.y += (dy / dist) * speed * dt;
               surv.angle = Math.atan2(dy, dx);
               surv.moving = true;
               surv.working = false;
-              surv.walkPhase += dt * 14;
+              surv.walkPhase += dt * 13;
             } else {
               surv.x = tx;
               surv.y = ty;
@@ -833,15 +997,59 @@ export default function App() {
               surv.task.progress += dt;
 
               if (surv.task.progress >= SCAVENGE_DURATION) {
-                const found = 9 + Math.floor(Math.random() * 6); // 9 a 14 sucata
+                const found =
+                  SCAVENGE_SCRAP_MIN +
+                  Math.floor(Math.random() * (SCAVENGE_SCRAP_MAX - SCAVENGE_SCRAP_MIN + 1));
                 w.scrap += found;
                 w.stats.scrapCollected += found;
                 spot.cooldown = spot.maxCooldown;
-                gameAudio.playScavengeFound();
+
+                // Gradual noise & lateral fence ambush check (safe early opener, escalates later)
+                const canAmbush =
+                  w.stats.elapsedSeconds >= SCAVENGE_AMBUSH_UNLOCK_SECONDS ||
+                  w.stats.structuresBuilt >= 1;
+                const ambushChance = !canAmbush
+                  ? 0
+                  : Math.min(
+                      0.42,
+                      0.22 +
+                        Math.max(0, w.stats.elapsedSeconds - SCAVENGE_AMBUSH_UNLOCK_SECONDS) * 0.0014 +
+                        (w.day - 1) * 0.06
+                    );
+                const triggeredAmbush = Math.random() < ambushChance;
+
+                if (triggeredAmbush) {
+                  gameAudio.playNoiseAmbush();
+                  w.effects.push({
+                    id: makeId('fx'),
+                    x: spot.x + (spot.side === 'left' ? 54 : -54),
+                    y: spot.y - 26,
+                    vy: -24,
+                    life: 1.5,
+                    maxLife: 1.5,
+                    kind: 'alert',
+                    color: '#EF4444',
+                    label: 'Barulho! Emboscada!',
+                  });
+
+                  const ambushCount = w.stats.elapsedSeconds >= 115 || w.day >= 2 ? 3 : 2;
+                  const entryX = spot.side === 'left' ? 76 : CANVAS_WIDTH - 76;
+                  for (let k = 0; k < ambushCount; k++) {
+                    const offsetY = (k - (ambushCount - 1) / 2) * 34;
+                    const clampedY = Math.max(135, Math.min(680, spot.y + offsetY));
+                    spawnSingleZombieAt(
+                      entryX + (spot.side === 'left' ? -k * 12 : k * 12),
+                      clampedY
+                    );
+                  }
+                } else {
+                  gameAudio.playScavengeFound();
+                }
+
                 w.effects.push({
                   id: makeId('fx'),
                   x: spot.x,
-                  y: spot.y - 22,
+                  y: spot.y - 18,
                   vy: -28,
                   life: 1.0,
                   maxLife: 1.0,
@@ -854,23 +1062,52 @@ export default function App() {
               }
             }
           }
-        } else if (!surv.working) {
-          const dx = surv.homeX - surv.x;
-          const dy = surv.homeY - surv.y;
+        } else if (surv.task?.kind === 'move') {
+          const dx = surv.task.x - surv.x;
+          const dy = surv.task.y - surv.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 5) {
-            const speed = 280;
+          if (dist > 6) {
+            const speed = 315;
             surv.x += (dx / dist) * speed * dt;
             surv.y += (dy / dist) * speed * dt;
             surv.angle = Math.atan2(dy, dx);
             surv.moving = true;
-            surv.walkPhase += dt * 12;
+            surv.walkPhase += dt * 14;
           } else {
-            surv.x = surv.homeX;
-            surv.y = surv.homeY;
+            surv.x = surv.task.x;
+            surv.y = surv.task.y;
             surv.moving = false;
             surv.angle = -Math.PI / 2;
+            surv.task = null;
           }
+        } else if (!surv.working) {
+          surv.moving = false;
+        }
+
+        // Auto-collect nearby dropped scrap when survivor moves within pickup reach in the yard
+        if (surv.retreatTimer <= 0 && w.loot.length > 0) {
+          const remainingLoot: LootEntity[] = [];
+          for (const item of w.loot) {
+            if (Math.hypot(surv.x - item.x, surv.y - item.y) <= 28) {
+              w.scrap += item.amount;
+              w.stats.scrapCollected += item.amount;
+              gameAudio.playCollectScrap();
+              w.effects.push({
+                id: makeId('fx'),
+                x: item.x,
+                y: item.y - 12,
+                vy: -34,
+                life: 0.95,
+                maxLife: 0.95,
+                kind: 'scrap',
+                color: '#E2E8F0',
+                label: `+${item.amount} Sucata`,
+              });
+            } else {
+              remainingLoot.push(item);
+            }
+          }
+          w.loot = remainingLoot;
         }
 
         // Continuous Solar Energy Grid: Generation vs Gadget Upkeep
@@ -916,43 +1153,70 @@ export default function App() {
                 life: 0.75,
                 maxLife: 0.75,
                 kind: 'energy',
-                color: '#FACC15',
+                color: '#F59E0B',
                 label: `+${def.energyPerSecond * 2}⚡`,
               });
             }
-          } else if (s.type === 'scrap_launcher') {
+          } else if (def.targeting) {
             s.cooldown = Math.max(0, s.cooldown - dt);
             if (s.powered) {
               const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
-              const hasTarget = w.zombies.some(
-                (z) => z.col === s.col && z.y < center.y + 18 && z.y > -30
+              const acquisition = acquireWeaponTarget(
+                center,
+                w.zombies,
+                def.targeting,
+                FRONT_YARD_CONFIG
               );
-              if (hasTarget && s.cooldown <= 0) {
-                s.cooldown = def.fireInterval;
-                s.recoil = 1;
-                gameAudio.playShoot();
-                w.projectiles.push({
-                  id: makeId('prj'),
-                  col: s.col,
-                  x: center.x,
-                  y: center.y - 34,
-                  vy: -430,
-                  damage: def.damage,
-                  spin: 0,
-                });
+
+              if (acquisition) {
+                const desiredAngle = acquisition.aimAngle;
+                s.aimAngle = clampAimAngle(
+                  s.aimAngle + (desiredAngle - s.aimAngle) * Math.min(1, dt * 14),
+                  def.targeting
+                );
+
+                if (s.cooldown <= 0) {
+                  s.cooldown = def.fireInterval;
+                  s.recoil = 1;
+                  s.aimAngle = desiredAngle;
+                  gameAudio.playShoot();
+                  const speed = 440;
+                  const muzzleOffset = 32;
+                  w.projectiles.push({
+                    id: makeId('prj'),
+                    x: center.x + Math.cos(desiredAngle) * muzzleOffset,
+                    y: center.y + Math.sin(desiredAngle) * muzzleOffset,
+                    vx: Math.cos(desiredAngle) * speed,
+                    vy: Math.sin(desiredAngle) * speed,
+                    distanceTraveled: muzzleOffset,
+                    maxRange: acquisition.maxRangePx,
+                    damage: def.damage,
+                    spin: 0,
+                  });
+                }
+              } else {
+                const restAngle = -Math.PI / 2;
+                s.aimAngle = clampAimAngle(
+                  s.aimAngle + (restAngle - s.aimAngle) * Math.min(1, dt * 6),
+                  def.targeting
+                );
               }
             }
           }
         }
 
-        // Ball projectiles update
+        // Ball projectiles update (2D velocity capped at weapon maxRange)
         const remainingProjectiles: ProjectileEntity[] = [];
         for (const p of w.projectiles) {
-          p.y += p.vy * dt;
+          const stepX = p.vx * dt;
+          const stepY = p.vy * dt;
+          p.x += stepX;
+          p.y += stepY;
+          p.distanceTraveled += Math.hypot(stepX, stepY);
           p.spin += dt * 16;
 
           const hitZombie = w.zombies.find(
-            (z) => z.col === p.col && Math.abs(z.y - p.y) < 26
+            (z) => Math.hypot(z.x - p.x, z.y - p.y) < 25
           );
 
           if (hitZombie) {
@@ -969,18 +1233,28 @@ export default function App() {
               kind: 'spark',
               color: '#FCA5A5',
             });
-          } else if (p.y > -40) {
+          } else if (
+            p.distanceTraveled < p.maxRange &&
+            p.y > -45 &&
+            p.x > 0 &&
+            p.x < CANVAS_WIDTH
+          ) {
             remainingProjectiles.push(p);
           }
         }
         w.projectiles = remainingProjectiles;
 
-        // Zombies update
+        // Zombies free-2D tactical steering, structure targeting, survivor exposure & house attack
         let houseAttackers = 0;
         const aliveZombies: ZombieEntity[] = [];
+        const minYardX = FRONT_YARD_CONFIG.gridX + 20;
+        const maxYardX =
+          FRONT_YARD_CONFIG.gridX + FRONT_YARD_CONFIG.cols * FRONT_YARD_CONFIG.cellW - 20;
 
         for (const z of w.zombies) {
           z.hitFlash = Math.max(0, z.hitFlash - dt * 5);
+          z.attackCooldown = Math.max(0, z.attackCooldown - dt);
+          z.steerPhase += dt * 1.4;
 
           if (z.hp <= 0) {
             w.stats.zombiesDefeated += 1;
@@ -989,7 +1263,7 @@ export default function App() {
             const totalDrop =
               zDef.scrapMin +
               Math.floor(Math.random() * (zDef.scrapMax - zDef.scrapMin + 1));
-            const laneX = getCellCenter(FRONT_YARD_CONFIG, 0, z.col).x;
+            const dropX = Math.max(minYardX, Math.min(maxYardX, z.x));
             const dropY = Math.max(115, Math.min(725, z.y));
 
             const split = 2;
@@ -1000,7 +1274,7 @@ export default function App() {
                 SCRAP_LOOT_KINDS[Math.floor(Math.random() * SCRAP_LOOT_KINDS.length)];
               w.loot.push({
                 id: makeId('loot'),
-                x: laneX + (i === 0 ? -16 : 16),
+                x: dropX + (i === 0 ? -14 : 14),
                 y: dropY - 12,
                 targetY: dropY + (i === 0 ? 4 : 12),
                 vy: -75,
@@ -1013,25 +1287,65 @@ export default function App() {
 
             w.effects.push({
               id: makeId('fx'),
-              x: laneX,
+              x: dropX,
               y: dropY - 12,
               vy: -18,
               life: 0.5,
               maxLife: 0.5,
               kind: 'dust',
-              color: '#FFFFFF',
+              color: '#D6D3D1',
             });
             continue;
           }
 
           const zDef = ZOMBIE_CATALOG.common;
-          const blocking = w.structures.find((s) => {
-            if (s.col !== z.col) return false;
-            const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
-            return z.y >= center.y - 44 && z.y <= center.y + 20;
-          });
 
-          if (blocking) {
+          // Smooth knockback impulse & decay
+          if (Math.abs(z.knockVx) > 1 || Math.abs(z.knockVy) > 1) {
+            z.x = Math.max(74, Math.min(CANVAS_WIDTH - 74, z.x + z.knockVx * dt));
+            z.y = Math.max(
+              FRONT_YARD_CONFIG.spawnY,
+              Math.min(FRONT_YARD_CONFIG.houseLineY, z.y + z.knockVy * dt)
+            );
+            const decay = Math.exp(-9 * dt);
+            z.knockVx *= decay;
+            z.knockVy *= decay;
+          } else {
+            z.knockVx = 0;
+            z.knockVy = 0;
+          }
+
+          if (z.staggerTimer > 0) {
+            z.staggerTimer = Math.max(0, z.staggerTimer - dt);
+          }
+
+          // Exposure damage if survivor lingers too close to a non-staggered zombie
+          if (
+            z.staggerTimer <= 0 &&
+            surv.retreatTimer <= 0 &&
+            surv.hp > 0 &&
+            Math.hypot(z.x - surv.x, z.y - surv.y) <= 40 &&
+            z.attackCooldown <= 0
+          ) {
+            z.attackCooldown = 1.05;
+            z.attackSwing = 1;
+            applyDamageToSurvivor(zDef.counterDamage);
+          }
+
+          // Check if touching any structure (including exposed Solar Panels)
+          let blocking: StructureEntity | null = null;
+          for (const s of w.structures) {
+            const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
+            if (Math.hypot(z.x - center.x, z.y - center.y) <= 44) {
+              blocking = s;
+              break;
+            }
+          }
+
+          if (z.staggerTimer > 0) {
+            z.attackingHouse = false;
+            z.attackingStructureId = null;
+          } else if (blocking) {
             z.attackingStructureId = blocking.id;
             z.attackingHouse = false;
             z.attackSwing = (z.attackSwing + dt * 2.2) % 1;
@@ -1055,6 +1369,40 @@ export default function App() {
             z.attackingHouse = false;
             z.attackingStructureId = null;
             z.attackSwing = 0;
+
+            // Dynamic 2D steering: pull toward nearby structures (especially exposed solar panels)
+            // or weave organically toward the house porch entrance
+            let steerX = Math.sin(z.steerPhase) * 16;
+            let bestTargetX: number | null = null;
+            let bestScore = Infinity;
+
+            for (const s of w.structures) {
+              const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
+              if (center.y >= z.y - 25) {
+                const dist = Math.hypot(center.x - z.x, center.y - z.y);
+                const priorityBias = s.type === 'solar_panel' ? 0.78 : 1.0;
+                const score = dist * priorityBias;
+                if (dist < 190 && score < bestScore) {
+                  bestScore = score;
+                  bestTargetX = center.x;
+                }
+              }
+            }
+
+            if (bestTargetX !== null) {
+              const dx = bestTargetX - z.x;
+              if (Math.abs(dx) > 4) {
+                steerX = Math.sign(dx) * Math.min(z.speed * 0.75, Math.abs(dx) * 1.6);
+              } else {
+                steerX = 0;
+              }
+            } else if (z.x < minYardX + 12) {
+              steerX = 24;
+            } else if (z.x > maxYardX - 12) {
+              steerX = -24;
+            }
+
+            z.x = Math.max(74, Math.min(CANVAS_WIDTH - 74, z.x + steerX * dt));
             z.y += z.speed * dt;
             z.walkPhase += dt * 7;
           }
@@ -1075,31 +1423,22 @@ export default function App() {
               life: 0.6,
               maxLife: 0.6,
               kind: 'dust',
-              color: '#E2E8F0',
+              color: '#CBD5E1',
             });
           }
           w.structures = w.structures.filter((s) => s.hp > 0);
         }
 
-        // Slow passive regeneration when house is safe
+        // Very slow passive house regeneration when safe
         w.houseUnderAttack = houseAttackers > 0;
         if (!w.houseUnderAttack && w.houseHp > 0 && w.houseHp < HOUSE_MAX_HP) {
           w.houseHp = Math.min(HOUSE_MAX_HP, w.houseHp + HOUSE_PASSIVE_REGEN * dt);
         }
 
-        // Permadeath
+        // House breach Permadeath
         if (w.houseHp <= 0) {
           w.houseHp = 0;
-          try {
-            localStorage.removeItem(SAVE_STORAGE_KEY);
-          } catch {
-            // Ignore
-          }
-          gameAudio.playGameOver();
-          setSelectedTool(null);
-          setActiveMinigame(null);
-          setGameOverStats({ ...w.stats });
-          syncHudFromWorld();
+          triggerPermadeath('house_breached');
         }
 
         // Loot bounce
@@ -1169,10 +1508,10 @@ export default function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [spawnZombieWave, syncHudFromWorld]);
+  }, [spawnSingleZombieAt, spawnZombieWave, syncHudFromWorld, triggerPermadeath]);
 
   return (
-    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#59AE41]">
+    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#435B35]">
       <TopHud
         energy={hudState.energy}
         energyGen={hudState.energyGen}
@@ -1181,6 +1520,8 @@ export default function App() {
         scrap={hudState.scrap}
         houseHp={hudState.houseHp}
         houseUnderAttack={hudState.houseUnderAttack}
+        survivorHp={hudState.survivorHp}
+        survivorRetreatTimer={hudState.survivorRetreatTimer}
         day={hudState.day}
         elapsedSeconds={hudState.elapsedSeconds}
         muted={muted}
@@ -1192,7 +1533,7 @@ export default function App() {
 
       <main
         ref={stageRef}
-        className="flex-1 min-h-0 flex items-center justify-center bg-[#5EB647] p-1.5 sm:p-2.5 overflow-hidden"
+        className="flex-1 min-h-0 flex items-center justify-center bg-[#486239] p-1.5 sm:p-2.5 overflow-hidden"
       >
         <canvas
           ref={canvasRef}
@@ -1204,7 +1545,7 @@ export default function App() {
             height: `${canvasCssSize.h}px`,
             cursor: cursorStyle,
           }}
-          className="rounded-xl sm:rounded-2xl shadow-xl border-2 border-[#263325]/25 bg-[#7CD855] touch-manipulation"
+          className="rounded-xl sm:rounded-2xl shadow-xl border-2 border-[#1B241B]/35 bg-[#567541] touch-manipulation"
         />
       </main>
 
@@ -1212,6 +1553,7 @@ export default function App() {
         selectedTool={selectedTool}
         scrap={hudState.scrap}
         buildBusy={hudState.buildBusy}
+        retreatSeconds={hudState.survivorRetreatTimer}
         onSelectTool={(tool) => {
           gameAudio.playSelect();
           setSelectedTool(tool);

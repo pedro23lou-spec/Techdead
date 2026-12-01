@@ -60,77 +60,90 @@ class GameAudioEngine {
   }
 
   public playSelect() {
-    this.playTone(520, 0.07, 'triangle', 0.07, 680);
+    this.playTone(460, 0.06, 'triangle', 0.06, 580);
   }
 
   public playPlaceOrder() {
-    this.playTone(440, 0.08, 'sine', 0.07, 587);
-    this.playTone(587, 0.09, 'sine', 0.06, 740, 0.06);
+    this.playTone(390, 0.07, 'sine', 0.06, 510);
   }
 
   public playMeleeHit() {
-    this.playTone(210, 0.08, 'triangle', 0.09, 95);
-    this.playTone(340, 0.05, 'square', 0.04, 150, 0.01);
+    this.playTone(180, 0.09, 'triangle', 0.08, 85);
+    this.playTone(260, 0.05, 'square', 0.035, 130, 0.01);
+  }
+
+  public playSurvivorHurt() {
+    this.playTone(190, 0.14, 'sawtooth', 0.07, 95);
+  }
+
+  public playSurvivorRetreat() {
+    this.playTone(310, 0.16, 'triangle', 0.08, 175);
+    this.playTone(220, 0.24, 'sawtooth', 0.06, 120, 0.12);
+  }
+
+  public playNoiseAmbush() {
+    this.playTone(145, 0.18, 'sawtooth', 0.08, 90);
+    this.playTone(195, 0.16, 'square', 0.05, 110, 0.08);
+    this.playTone(130, 0.24, 'sawtooth', 0.07, 75, 0.18);
   }
 
   public playScavengeFound() {
-    this.playTone(560, 0.08, 'sine', 0.07, 740);
-    this.playTone(740, 0.12, 'triangle', 0.07, 920, 0.06);
+    this.playTone(490, 0.08, 'sine', 0.06, 650);
+    this.playTone(650, 0.11, 'triangle', 0.06, 780, 0.06);
   }
 
   public playWireSnap() {
-    this.playTone(620, 0.09, 'triangle', 0.08, 920);
+    this.playTone(580, 0.08, 'triangle', 0.07, 840);
   }
 
   public playTimingHit() {
-    this.playTone(540, 0.1, 'square', 0.05, 810);
+    this.playTone(510, 0.1, 'square', 0.05, 760);
   }
 
   public playTimingMiss() {
-    this.playTone(230, 0.14, 'sawtooth', 0.05, 160);
+    this.playTone(210, 0.14, 'sawtooth', 0.05, 145);
   }
 
   public playBuildSuccess() {
-    this.playTone(523.25, 0.1, 'triangle', 0.08);
-    this.playTone(659.25, 0.1, 'triangle', 0.08, undefined, 0.08);
-    this.playTone(783.99, 0.18, 'triangle', 0.09, undefined, 0.16);
+    this.playTone(480, 0.1, 'triangle', 0.07);
+    this.playTone(600, 0.1, 'triangle', 0.07, undefined, 0.08);
+    this.playTone(720, 0.16, 'triangle', 0.08, undefined, 0.16);
   }
 
   public playBuildRough() {
-    this.playTone(280, 0.12, 'sawtooth', 0.06, 210);
-    this.playTone(220, 0.18, 'triangle', 0.07, 170, 0.09);
+    this.playTone(250, 0.12, 'sawtooth', 0.06, 190);
+    this.playTone(200, 0.18, 'triangle', 0.07, 155, 0.09);
   }
 
   public playShoot() {
-    this.playTone(360, 0.09, 'sine', 0.06, 170);
+    this.playTone(320, 0.08, 'sine', 0.055, 150);
   }
 
   public playZombieHit() {
-    this.playTone(190, 0.06, 'square', 0.035, 110);
+    this.playTone(175, 0.06, 'square', 0.035, 105);
   }
 
   public playZombieDefeat() {
-    this.playTone(320, 0.1, 'sine', 0.07, 520);
-    this.playTone(480, 0.12, 'triangle', 0.06, 660, 0.06);
+    this.playTone(280, 0.1, 'sine', 0.06, 420);
   }
 
   public playCollectScrap() {
-    this.playTone(740, 0.08, 'sine', 0.08, 988);
-    this.playTone(988, 0.14, 'sine', 0.08, 1318, 0.06);
+    this.playTone(640, 0.07, 'sine', 0.07, 860);
+    this.playTone(860, 0.12, 'sine', 0.07, 1080, 0.05);
   }
 
   public playHouseHit() {
-    this.playTone(130, 0.12, 'sawtooth', 0.06, 85);
+    this.playTone(115, 0.12, 'sawtooth', 0.065, 75);
   }
 
   public playDismantle() {
-    this.playTone(420, 0.08, 'triangle', 0.06, 280);
+    this.playTone(380, 0.08, 'triangle', 0.06, 250);
   }
 
   public playGameOver() {
-    this.playTone(349.23, 0.22, 'triangle', 0.09);
-    this.playTone(311.13, 0.22, 'triangle', 0.09, undefined, 0.18);
-    this.playTone(261.63, 0.4, 'sawtooth', 0.07, 180, 0.36);
+    this.playTone(310, 0.22, 'triangle', 0.08);
+    this.playTone(260, 0.22, 'triangle', 0.08, undefined, 0.18);
+    this.playTone(210, 0.42, 'sawtooth', 0.07, 140, 0.36);
   }
 }
 
