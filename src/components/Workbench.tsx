@@ -65,7 +65,11 @@ export function Workbench({
                 key={def.id}
                 type="button"
                 disabled={locked && !isSelected}
-                onClick={() => onSelectTool(isSelected ? null : def.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onSelectTool(isSelected ? null : def.id);
+                }}
                 className={`flex items-center gap-2 sm:gap-3 px-2.5 sm:px-3.5 py-2 rounded-xl border-2 text-left transition-all cursor-pointer flex-1 sm:flex-initial min-w-[144px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700 ${
                   isSelected
                     ? 'bg-[#FAF8F4] border-slate-800 shadow-sm -translate-y-0.5'
@@ -116,7 +120,11 @@ export function Workbench({
         <button
           type="button"
           disabled={locked}
-          onClick={() => onSelectTool(selectedTool === 'dismantle' ? null : 'dismantle')}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onSelectTool(selectedTool === 'dismantle' ? null : 'dismantle');
+          }}
           className={`px-3 py-2.5 rounded-xl border-2 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 ${
             selectedTool === 'dismantle'
               ? 'bg-red-700 text-white border-red-800 shadow-sm'
@@ -130,7 +138,11 @@ export function Workbench({
         {(selectedTool !== null || buildBusy) && !retreating && (
           <button
             type="button"
-            onClick={onCancelAction}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              onCancelAction();
+            }}
             className="px-3 py-2.5 rounded-xl border-2 border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <X className="w-4 h-4 shrink-0" />

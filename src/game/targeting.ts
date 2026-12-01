@@ -10,23 +10,30 @@ export function getWeaponMaxRangePx(
   config: WeaponTargetingConfig,
   zone: ZoneConfig
 ): number {
+  if (!config || !zone) return 312;
   if (config.pattern === 'disparo-lateral') {
-    return (config.maxLateralTiles ?? 2) * zone.cellW + zone.cellW * 0.25;
+    const tiles = Number.isFinite(config.maxLateralTiles) ? (config.maxLateralTiles ?? 2) : 2;
+    return tiles * zone.cellW + zone.cellW * 0.25;
   }
-  return config.maxTilesForward * zone.cellH + zone.cellH * 0.2;
+  const forward = Number.isFinite(config.maxTilesForward) ? config.maxTilesForward : 3;
+  return forward * zone.cellH + zone.cellH * 0.2;
 }
 
 export function clampAimAngle(
   angle: number,
   config: WeaponTargetingConfig
 ): number {
-  if (!config.canRotate) {
+  if (!Number.isFinite(angle)) {
+    return -Math.PI / 2;
+  }
+  if (!config || !config.canRotate) {
     return -Math.PI / 2;
   }
   if (config.pattern === 'cone-frontal-curto') {
     const front = -Math.PI / 2;
-    const minAngle = front - config.halfAngleRad;
-    const maxAngle = front + config.halfAngleRad;
+    const half = Number.isFinite(config.halfAngleRad) ? config.halfAngleRad : (50 * Math.PI) / 180;
+    const minAngle = front - half;
+    const maxAngle = front + half;
     return Math.max(minAngle, Math.min(maxAngle, angle));
   }
   return angle;
@@ -38,12 +45,24 @@ export function acquireWeaponTarget(
   config: WeaponTargetingConfig,
   zone: ZoneConfig
 ): TargetAcquisition | null {
+  if (
+    !origin ||
+    !Number.isFinite(origin.x) ||
+    !Number.isFinite(origin.y) ||
+    !Array.isArray(zombies) ||
+    !config ||
+    !zone
+  ) {
+    return null;
+  }
+
   const maxRangePx = getWeaponMaxRangePx(config, zone);
   let chosen: ZombieEntity | null = null;
   let chosenAngle = -Math.PI / 2;
   let bestScore = Infinity;
 
   for (const z of zombies) {
+    if (!z || !Number.isFinite(z.x) || !Number.isFinite(z.y)) continue;
     const dx = z.x - origin.x;
     const dy = origin.y - z.y; // positive dy = strictly ahead (toward the top gate)
 

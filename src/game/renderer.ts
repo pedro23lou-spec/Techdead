@@ -541,6 +541,7 @@ function drawGridOverlay(ctx: CanvasRenderingContext2D, state: RenderContextStat
       if (isHovered && selectedTool !== 'dismantle' && !occupied) {
         const center = getCellCenter(FRONT_YARD_CONFIG, r, c);
         const def = STRUCTURE_CATALOG[selectedTool];
+        if (!def) continue;
         if (def.targeting) {
           drawTargetingArc(ctx, center.x, center.y, def.targeting);
         }
@@ -783,7 +784,7 @@ function drawStructure(
 
   ctx.save();
   const def = STRUCTURE_CATALOG[s.type];
-  if (isHovered && !selectedTool && def.targeting) {
+  if (isHovered && !selectedTool && def?.targeting) {
     drawTargetingArc(ctx, center.x, center.y, def.targeting);
   }
   if (isHovered && !selectedTool && s.hp < s.maxHp) {

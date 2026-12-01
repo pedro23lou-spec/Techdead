@@ -179,7 +179,11 @@ export function TopHud({
 
         <button
           type="button"
-          onClick={onSave}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onSave();
+          }}
           aria-label="Salvar partida"
           className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700"
         >
@@ -189,7 +193,16 @@ export function TopHud({
 
         <button
           type="button"
-          onClick={onReset}
+          onKeyDown={(e) => {
+            if (e.key === ' ') {
+              e.preventDefault();
+            }
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onReset();
+          }}
           aria-label="Resetar partida"
           className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-red-50 hover:border-red-300 hover:text-red-800 text-[#1B241B] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
         >
@@ -199,7 +212,11 @@ export function TopHud({
 
         <button
           type="button"
-          onClick={onToggleMute}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.currentTarget.blur();
+            onToggleMute();
+          }}
           aria-label={muted ? 'Ativar som' : 'Silenciar som'}
           className="p-1.5 sm:p-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700"
         >

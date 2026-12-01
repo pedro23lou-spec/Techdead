@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, X } from 'lucide-react';
 import { AssemblyMinigameModal } from './components/AssemblyMinigameModal';
 import { GameOverModal } from './components/GameOverModal';
 import { TopHud } from './components/TopHud';
@@ -75,6 +76,10 @@ interface MutableWorld {
   stats: GameStats;
 }
 
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
 function makeId(prefix: string): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
 }
@@ -131,32 +136,66 @@ function loadSavedWorld(): MutableWorld | null {
     const raw = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedGameState;
-    if (!parsed || parsed.version !== 6 || parsed.houseHp <= 0 || parsed.survivorHp <= 0) {
+    if (
+      !parsed ||
+      parsed.version !== 6 ||
+      !Number.isFinite(parsed.houseHp) ||
+      parsed.houseHp <= 0 ||
+      !Number.isFinite(parsed.survivorHp) ||
+      parsed.survivorHp <= 0
+    ) {
       return null;
     }
 
     const fresh = createFreshWorld();
-    fresh.survivor.hp = parsed.survivorHp ?? SURVIVOR_MAX_HP;
-    fresh.survivor.retreatTimer = parsed.survivorRetreatTimer ?? 0;
+    fresh.survivor.hp = Math.max(1, Math.min(SURVIVOR_MAX_HP, finiteOr(parsed.survivorHp, SURVIVOR_MAX_HP)));
+    fresh.survivor.retreatTimer = Math.max(0, finiteOr(parsed.survivorRetreatTimer, 0));
 
     return {
       ...fresh,
-      day: parsed.day,
-      dayTimer: parsed.dayTimer,
-      nextSpawnTimer: parsed.nextSpawnTimer,
-      waveCount: parsed.waveCount ?? 0,
-      energy: parsed.energy,
-      scrap: parsed.scrap,
-      houseHp: parsed.houseHp,
-      structures: parsed.structures ?? [],
-      zombies: (parsed.zombies ?? []).map((z) => ({
-        ...z,
-        knockVx: z.knockVx ?? 0,
-        knockVy: z.knockVy ?? 0,
-        staggerTimer: z.staggerTimer ?? 0,
-      })),
-      loot: parsed.loot ?? [],
-      scavengeSpots: parsed.scavengeSpots ?? createInitialScavengeSpots(),
+      day: Math.max(1, Math.floor(finiteOr(parsed.day, 1))),
+      dayTimer: Math.max(1, finiteOr(parsed.dayTimer, DAY_DURATION)),
+      nextSpawnTimer: Math.max(0.5, finiteOr(parsed.nextSpawnTimer, 2.0)),
+      waveCount: Math.max(0, Math.floor(finiteOr(parsed.waveCount, 0))),
+      energy: Math.max(0, Math.min(MAX_ENERGY, finiteOr(parsed.energy, INITIAL_ENERGY))),
+      scrap: Math.max(0, Math.floor(finiteOr(parsed.scrap, INITIAL_SCRAP))),
+      houseHp: Math.max(1, Math.min(HOUSE_MAX_HP, finiteOr(parsed.houseHp, HOUSE_MAX_HP))),
+      structures: Array.isArray(parsed.structures)
+        ? parsed.structures
+            .filter((s) => s && (s.type === 'solar_panel' || s.type === 'scrap_launcher'))
+            .map((s) => ({
+              ...s,
+              hp: Math.max(1, finiteOr(s.hp, 85)),
+              maxHp: Math.max(1, finiteOr(s.maxHp, 85)),
+              aimAngle: finiteOr(s.aimAngle, -Math.PI / 2),
+              cooldown: Math.max(0, finiteOr(s.cooldown, 0.3)),
+              recoil: Math.max(0, finiteOr(s.recoil, 0)),
+              energyTickAcc: Math.max(0, finiteOr(s.energyTickAcc, 0)),
+              hitFlash: Math.max(0, finiteOr(s.hitFlash, 0)),
+            }))
+        : [],
+      zombies: Array.isArray(parsed.zombies)
+        ? parsed.zombies
+            .filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y))
+            .map((z) => ({
+              ...z,
+              hp: Math.max(1, finiteOr(z.hp, ZOMBIE_CATALOG.common.maxHp)),
+              maxHp: Math.max(1, finiteOr(z.maxHp, ZOMBIE_CATALOG.common.maxHp)),
+              speed: Math.max(8, finiteOr(z.speed, ZOMBIE_CATALOG.common.speed)),
+              walkPhase: finiteOr(z.walkPhase, 0),
+              steerPhase: finiteOr(z.steerPhase, 0),
+              hitFlash: Math.max(0, finiteOr(z.hitFlash, 0)),
+              knockVx: finiteOr(z.knockVx, 0),
+              knockVy: finiteOr(z.knockVy, 0),
+              staggerTimer: Math.max(0, finiteOr(z.staggerTimer, 0)),
+              attackCooldown: Math.max(0, finiteOr(z.attackCooldown, 0.35)),
+              attackSwing: Math.max(0, finiteOr(z.attackSwing, 0)),
+            }))
+        : [],
+      loot: Array.isArray(parsed.loot) ? parsed.loot : [],
+      scavengeSpots: Array.isArray(parsed.scavengeSpots)
+        ? parsed.scavengeSpots
+        : createInitialScavengeSpots(),
       stats: parsed.stats ?? fresh.stats,
     };
   } catch {
@@ -167,7 +206,10 @@ function loadSavedWorld(): MutableWorld | null {
 export default function App() {
   const stageRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const worldRef = useRef<MutableWorld>(loadSavedWorld() ?? createFreshWorld());
+  const worldRef = useRef<MutableWorld>(null as unknown as MutableWorld);
+  if (!worldRef.current) {
+    worldRef.current = loadSavedWorld() ?? createFreshWorld();
+  }
 
   const [canvasCssSize, setCanvasCssSize] = useState<{ w: number; h: number }>({
     w: 580,
@@ -185,6 +227,31 @@ export default function App() {
   const [gameOverStats, setGameOverStats] = useState<GameStats | null>(null);
   const [muted, setMuted] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const lastErrorAtRef = useRef<number>(0);
+  const errorDismissTimerRef = useRef<number | null>(null);
+
+  const reportRuntimeError = useCallback((message: string) => {
+    const now = Date.now();
+    if (now - lastErrorAtRef.current < 3500) return;
+    lastErrorAtRef.current = now;
+    setRuntimeError(message);
+    if (errorDismissTimerRef.current !== null) {
+      window.clearTimeout(errorDismissTimerRef.current);
+    }
+    errorDismissTimerRef.current = window.setTimeout(() => {
+      errorDismissTimerRef.current = null;
+      setRuntimeError(null);
+    }, 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (errorDismissTimerRef.current !== null) {
+        window.clearTimeout(errorDismissTimerRef.current);
+      }
+    };
+  }, []);
 
   const hoverRef = useRef<{
     cell: { row: number; col: number } | null;
@@ -283,6 +350,7 @@ export default function App() {
       }
       gameAudio.playGameOver();
       setSelectedTool(null);
+      activeMinigameRef.current = null;
       setActiveMinigame(null);
       setGameOverStats({ ...w.stats, deathCause: cause });
       syncHudFromWorld();
@@ -390,8 +458,10 @@ export default function App() {
     }
     worldRef.current = createFreshWorld();
     setSelectedTool(null);
+    activeMinigameRef.current = null;
     setActiveMinigame(null);
     setGameOverStats(null);
+    setRuntimeError(null);
     gameAudio.playSelect();
     syncHudFromWorld();
   }, [syncHudFromWorld]);
@@ -402,110 +472,138 @@ export default function App() {
   }, []);
 
   const handleCancelAction = useCallback(() => {
-    const w = worldRef.current;
-    if (w.survivor.task && !w.survivor.working) {
-      if (w.survivor.task.kind === 'build') {
-        w.scrap += w.survivor.task.reservedScrap;
+    try {
+      const w = worldRef.current;
+      if (w.survivor.task && !w.survivor.working) {
+        if (w.survivor.task.kind === 'build') {
+          w.scrap += w.survivor.task.reservedScrap;
+        }
+        w.survivor.task = null;
+        w.survivor.moving = true;
       }
-      w.survivor.task = null;
-      w.survivor.moving = true;
+      setSelectedTool(null);
+      gameAudio.playSelect();
+      syncHudFromWorld();
+    } catch {
+      reportRuntimeError('Erro ao cancelar ação. A partida continua normalmente.');
     }
-    setSelectedTool(null);
-    gameAudio.playSelect();
-    syncHudFromWorld();
-  }, [syncHudFromWorld]);
+  }, [reportRuntimeError, syncHudFromWorld]);
 
   const handleMinigameComplete = useCallback(
     (quality: AssemblyQuality) => {
-      const req = activeMinigameRef.current;
-      const w = worldRef.current;
-      if (!req) return;
-
-      const def = STRUCTURE_CATALOG[req.structureType];
-      const cellCenter = getCellCenter(FRONT_YARD_CONFIG, req.row, req.col);
-
-      if (req.mode === 'build') {
-        const alreadyOccupied = w.structures.some(
-          (s) => s.row === req.row && s.col === req.col
-        );
-        if (!alreadyOccupied) {
-          const maxHp =
-            quality === 'perfect' ? Math.round(def.baseHp * 1.2) : def.baseHp;
-          const hp =
-            quality === 'perfect' ? maxHp : Math.round(def.baseHp * 0.8);
-
-          w.structures.push({
-            id: makeId('str'),
-            type: req.structureType,
-            row: req.row,
-            col: req.col,
-            hp,
-            maxHp,
-            quality,
-            powered: true,
-            aimAngle: -Math.PI / 2,
-            cooldown: 0.3,
-            recoil: 0,
-            energyTickAcc: 0,
-            hitFlash: 0,
-          });
-          w.stats.structuresBuilt += 1;
-          if (quality === 'perfect') {
-            w.stats.perfectAssemblies += 1;
-          }
-          w.effects.push({
-            id: makeId('fx'),
-            x: cellCenter.x,
-            y: cellCenter.y - 26,
-            vy: -28,
-            life: 1.1,
-            maxLife: 1.1,
-            kind: 'spark',
-            color: quality === 'perfect' ? '#10B981' : '#F59E0B',
-            label: quality === 'perfect' ? '+20% Durabilidade!' : 'Montado',
-          });
+      try {
+        const req = activeMinigameRef.current;
+        const w = worldRef.current;
+        if (!req) {
+          activeMinigameRef.current = null;
+          setActiveMinigame(null);
+          return;
         }
-      } else if (req.mode === 'repair' && req.structureId) {
-        const target = w.structures.find((s) => s.id === req.structureId);
-        if (target) {
-          if (quality === 'perfect') {
-            target.maxHp = Math.round(def.baseHp * 1.2);
-            target.hp = target.maxHp;
-            target.quality = 'perfect';
-            w.stats.perfectAssemblies += 1;
-          } else {
-            target.hp = Math.min(
-              target.maxHp,
-              Math.round(target.hp + def.baseHp * 0.5)
-            );
-          }
-          w.effects.push({
-            id: makeId('fx'),
-            x: cellCenter.x,
-            y: cellCenter.y - 26,
-            vy: -28,
-            life: 1.0,
-            maxLife: 1.0,
-            kind: 'heal',
-            color: '#10B981',
-            label: quality === 'perfect' ? 'Reforçado!' : 'Reparado',
-          });
+
+        const def = STRUCTURE_CATALOG[req.structureType];
+        if (!def) {
+          w.survivor.working = false;
+          w.survivor.task = null;
+          activeMinigameRef.current = null;
+          setActiveMinigame(null);
+          return;
         }
+        const cellCenter = getCellCenter(FRONT_YARD_CONFIG, req.row, req.col);
+
+        if (req.mode === 'build') {
+          const alreadyOccupied = w.structures.some(
+            (s) => s.row === req.row && s.col === req.col
+          );
+          if (!alreadyOccupied) {
+            const maxHp =
+              quality === 'perfect' ? Math.round(def.baseHp * 1.2) : def.baseHp;
+            const hp =
+              quality === 'perfect' ? maxHp : Math.round(def.baseHp * 0.8);
+
+            w.structures.push({
+              id: makeId('str'),
+              type: req.structureType,
+              row: req.row,
+              col: req.col,
+              hp,
+              maxHp,
+              quality,
+              powered: true,
+              aimAngle: -Math.PI / 2,
+              cooldown: 0.3,
+              recoil: 0,
+              energyTickAcc: 0,
+              hitFlash: 0,
+            });
+            w.stats.structuresBuilt += 1;
+            if (quality === 'perfect') {
+              w.stats.perfectAssemblies += 1;
+            }
+            w.effects.push({
+              id: makeId('fx'),
+              x: cellCenter.x,
+              y: cellCenter.y - 26,
+              vy: -28,
+              life: 1.1,
+              maxLife: 1.1,
+              kind: 'spark',
+              color: quality === 'perfect' ? '#10B981' : '#F59E0B',
+              label: quality === 'perfect' ? '+20% Durabilidade!' : 'Montado',
+            });
+          }
+        } else if (req.mode === 'repair' && req.structureId) {
+          const target = w.structures.find((s) => s.id === req.structureId);
+          if (target) {
+            if (quality === 'perfect') {
+              target.maxHp = Math.round(def.baseHp * 1.2);
+              target.hp = target.maxHp;
+              target.quality = 'perfect';
+              w.stats.perfectAssemblies += 1;
+            } else {
+              target.hp = Math.min(
+                target.maxHp,
+                Math.round(target.hp + def.baseHp * 0.5)
+              );
+            }
+            w.effects.push({
+              id: makeId('fx'),
+              x: cellCenter.x,
+              y: cellCenter.y - 26,
+              vy: -28,
+              life: 1.0,
+              maxLife: 1.0,
+              kind: 'heal',
+              color: '#10B981',
+              label: quality === 'perfect' ? 'Reforçado!' : 'Reparado',
+            });
+          }
+        }
+
+        w.survivor.working = false;
+        w.survivor.task = null;
+        w.survivor.moving = true;
+        activeMinigameRef.current = null;
+        setActiveMinigame(null);
+        syncHudFromWorld();
+      } catch {
+        const w = worldRef.current;
+        w.survivor.working = false;
+        w.survivor.task = null;
+        activeMinigameRef.current = null;
+        setActiveMinigame(null);
+        reportRuntimeError('Erro ao concluir montagem. A partida foi mantida.');
       }
-
-      w.survivor.working = false;
-      w.survivor.task = null;
-      w.survivor.moving = true;
-      setActiveMinigame(null);
-      syncHudFromWorld();
     },
-    [syncHudFromWorld]
+    [reportRuntimeError, syncHudFromWorld]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (activeMinigameRef.current || gameOverStats) return;
+      if (e.repeat || activeMinigameRef.current || gameOverStats) return;
       if (worldRef.current.survivor.retreatTimer > 0) return;
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
+
       if (e.key === 'Escape') {
         handleCancelAction();
       } else if (e.key === '1') {
@@ -546,42 +644,47 @@ export default function App() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const pt = toCanvasPoint(e.clientX, e.clientY);
-    if (!pt) return;
-    const w = worldRef.current;
-    const retreating = w.survivor.retreatTimer > 0;
+    e.stopPropagation();
+    try {
+      const pt = toCanvasPoint(e.clientX, e.clientY);
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+      const w = worldRef.current;
+      const retreating = w.survivor.retreatTimer > 0;
 
-    const lootHit = w.loot.find((item) => Math.hypot(pt.x - item.x, pt.y - item.y) <= 30);
-    const zombieHit =
-      !selectedToolRef.current && !retreating ? findZombieNearPoint(pt.x, pt.y, 44) : null;
-    const spotHit =
-      !selectedToolRef.current && !retreating
-        ? w.scavengeSpots.find(
-            (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 32
-          ) ?? null
+      const lootHit = w.loot.find((item) => Math.hypot(pt.x - item.x, pt.y - item.y) <= 30);
+      const zombieHit =
+        !selectedToolRef.current && !retreating ? findZombieNearPoint(pt.x, pt.y, 44) : null;
+      const spotHit =
+        !selectedToolRef.current && !retreating
+          ? w.scavengeSpots.find(
+              (sp) => sp.cooldown <= 0 && Math.hypot(pt.x - sp.x, pt.y - sp.y) <= 32
+            ) ?? null
+          : null;
+
+      const cell = getCellFromPoint(FRONT_YARD_CONFIG, pt.x, pt.y);
+      const structHit = cell
+        ? w.structures.find((s) => s.row === cell.row && s.col === cell.col) ?? null
         : null;
 
-    const cell = getCellFromPoint(FRONT_YARD_CONFIG, pt.x, pt.y);
-    const structHit = cell
-      ? w.structures.find((s) => s.row === cell.row && s.col === cell.col) ?? null
-      : null;
+      hoverRef.current = {
+        cell,
+        lootId: lootHit?.id ?? null,
+        structureId: structHit?.id ?? null,
+        zombieId: zombieHit?.id ?? null,
+        spotId: spotHit?.id ?? null,
+      };
 
-    hoverRef.current = {
-      cell,
-      lootId: lootHit?.id ?? null,
-      structureId: structHit?.id ?? null,
-      zombieId: zombieHit?.id ?? null,
-      spotId: spotHit?.id ?? null,
-    };
-
-    if (lootHit || zombieHit || spotHit) {
-      setCursorStyle('pointer');
-    } else if (selectedToolRef.current && cell && !retreating) {
-      setCursorStyle('crosshair');
-    } else if (!selectedToolRef.current && !retreating && structHit && structHit.hp < structHit.maxHp) {
-      setCursorStyle('pointer');
-    } else {
-      setCursorStyle('default');
+      if (lootHit || zombieHit || spotHit) {
+        setCursorStyle('pointer');
+      } else if (selectedToolRef.current && cell && !retreating) {
+        setCursorStyle('crosshair');
+      } else if (!selectedToolRef.current && !retreating && structHit && structHit.hp < structHit.maxHp) {
+        setCursorStyle('pointer');
+      } else {
+        setCursorStyle('default');
+      }
+    } catch {
+      // Ignore transient pointer move failures
     }
   };
 
@@ -597,10 +700,12 @@ export default function App() {
   };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (activeMinigameRef.current || gameOverStats) return;
-    const pt = toCanvasPoint(e.clientX, e.clientY);
-    if (!pt) return;
-    const w = worldRef.current;
+    e.stopPropagation();
+    try {
+      if (activeMinigameRef.current || gameOverStats) return;
+      const pt = toCanvasPoint(e.clientX, e.clientY);
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+      const w = worldRef.current;
 
     // 1. Collect dropped scrap (player can always grab dropped scrap even while survivor recovers indoors)
     const lootIndex = w.loot.findIndex(
@@ -757,6 +862,9 @@ export default function App() {
       w.survivor.moving = true;
       syncHudFromWorld();
     }
+    } catch {
+      reportRuntimeError('Erro ao processar ação no quintal. A partida continuou segura.');
+    }
   };
 
   // Main 60fps simulation & render loop
@@ -766,8 +874,12 @@ export default function App() {
     let hudSyncAcc = 0;
 
     const applyDamageToSurvivor = (amount: number) => {
+      if (!Number.isFinite(amount) || amount <= 0) return;
       const w = worldRef.current;
       const surv = w.survivor;
+      if (!Number.isFinite(surv.hp)) {
+        surv.hp = SURVIVOR_MAX_HP;
+      }
       if (surv.retreatTimer > 0 || surv.hp <= 0) return;
 
       surv.hp = Math.max(0, surv.hp - amount);
@@ -820,7 +932,8 @@ export default function App() {
     };
 
     const frame = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      const rawDt = (now - lastTime) / 1000;
+      const dt = Number.isFinite(rawDt) ? Math.min(0.05, Math.max(0, rawDt)) : 0.016;
       lastTime = now;
 
       const w = worldRef.current;
@@ -830,6 +943,7 @@ export default function App() {
         Boolean(activeMinigameRef.current) || w.houseHp <= 0 || w.survivor.hp <= 0;
 
       if (!paused) {
+        try {
         w.stats.elapsedSeconds += dt;
         w.houseAttackFlash = Math.max(0, w.houseAttackFlash - dt * 3);
         w.houseHitSoundCooldown = Math.max(0, w.houseHitSoundCooldown - dt);
@@ -898,21 +1012,23 @@ export default function App() {
             surv.angle = Math.atan2(dy, dx);
             surv.moving = true;
             surv.walkPhase += dt * 13;
-          } else {
+          } else if (!surv.working && !activeMinigameRef.current) {
             surv.x = targetX;
             surv.y = targetY;
             surv.angle = -Math.PI / 2;
             surv.moving = false;
             surv.working = true;
             const def = STRUCTURE_CATALOG[surv.task.structureType];
-            setActiveMinigame({
+            const req: MinigameRequest = {
               mode: surv.task.kind,
               structureType: surv.task.structureType,
               row: surv.task.row,
               col: surv.task.col,
               structureId: surv.task.kind === 'repair' ? surv.task.structureId : undefined,
               duration: def.minigameDuration,
-            });
+            };
+            activeMinigameRef.current = req;
+            setActiveMinigame(req);
           }
         } else if (surv.task?.kind === 'attack') {
           const targetZombieId = surv.task.zombieId;
@@ -1435,7 +1551,10 @@ export default function App() {
           w.houseHp = Math.min(HOUSE_MAX_HP, w.houseHp + HOUSE_PASSIVE_REGEN * dt);
         }
 
-        // House breach Permadeath
+        // House breach Permadeath (sanitize against NaN)
+        if (!Number.isFinite(w.houseHp)) {
+          w.houseHp = HOUSE_MAX_HP;
+        }
         if (w.houseHp <= 0) {
           w.houseHp = 0;
           triggerPermadeath('house_breached');
@@ -1460,41 +1579,48 @@ export default function App() {
             life: fx.life - dt,
           }))
           .filter((fx) => fx.life > 0);
+        } catch {
+          reportRuntimeError('Erro inesperado na simulação. O estado da partida foi preservado.');
+        }
       }
 
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const targetW = CANVAS_WIDTH * dpr;
-        const targetH = CANVAS_HEIGHT * dpr;
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
+      try {
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const dpr = Math.min(window.devicePixelRatio || 1, 2);
+          const targetW = CANVAS_WIDTH * dpr;
+          const targetH = CANVAS_HEIGHT * dpr;
+          if (canvas.width !== targetW || canvas.height !== targetH) {
+            canvas.width = targetW;
+            canvas.height = targetH;
+          }
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            renderGameScene(ctx, {
+              time: w.time,
+              houseHp: w.houseHp,
+              energy: w.energy,
+              scrap: w.scrap,
+              structures: w.structures,
+              zombies: w.zombies,
+              projectiles: w.projectiles,
+              loot: w.loot,
+              scavengeSpots: w.scavengeSpots,
+              effects: w.effects,
+              survivor: w.survivor,
+              selectedTool: selectedToolRef.current,
+              hoveredCell: hoverRef.current.cell,
+              hoveredLootId: hoverRef.current.lootId,
+              hoveredStructureId: hoverRef.current.structureId,
+              hoveredZombieId: hoverRef.current.zombieId,
+              hoveredSpotId: hoverRef.current.spotId,
+              houseAttackFlash: w.houseAttackFlash,
+            });
+          }
         }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          renderGameScene(ctx, {
-            time: w.time,
-            houseHp: w.houseHp,
-            energy: w.energy,
-            scrap: w.scrap,
-            structures: w.structures,
-            zombies: w.zombies,
-            projectiles: w.projectiles,
-            loot: w.loot,
-            scavengeSpots: w.scavengeSpots,
-            effects: w.effects,
-            survivor: w.survivor,
-            selectedTool: selectedToolRef.current,
-            hoveredCell: hoverRef.current.cell,
-            hoveredLootId: hoverRef.current.lootId,
-            hoveredStructureId: hoverRef.current.structureId,
-            hoveredZombieId: hoverRef.current.zombieId,
-            hoveredSpotId: hoverRef.current.spotId,
-            houseAttackFlash: w.houseAttackFlash,
-          });
-        }
+      } catch {
+        reportRuntimeError('Erro ao desenhar o cenário. A partida continua ativa.');
       }
 
       hudSyncAcc += dt;
@@ -1508,10 +1634,10 @@ export default function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [spawnSingleZombieAt, spawnZombieWave, syncHudFromWorld, triggerPermadeath]);
+  }, [reportRuntimeError, spawnSingleZombieAt, spawnZombieWave, syncHudFromWorld, triggerPermadeath]);
 
   return (
-    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#435B35]">
+    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#435B35] relative">
       <TopHud
         energy={hudState.energy}
         energyGen={hudState.energyGen}
@@ -1533,13 +1659,33 @@ export default function App() {
 
       <main
         ref={stageRef}
-        className="flex-1 min-h-0 flex items-center justify-center bg-[#486239] p-1.5 sm:p-2.5 overflow-hidden"
+        className="flex-1 min-h-0 flex items-center justify-center bg-[#486239] p-1.5 sm:p-2.5 overflow-hidden relative"
       >
+        {runtimeError && (
+          <div
+            role="status"
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FAF8F4]/95 border border-red-700/40 text-red-900 text-xs font-semibold shadow-md max-w-[92%]"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+            <span className="truncate">{runtimeError}</span>
+            <button
+              type="button"
+              aria-label="Fechar aviso"
+              onClick={() => setRuntimeError(null)}
+              className="p-0.5 text-red-800 hover:text-red-950 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         <canvas
           ref={canvasRef}
           onClick={handleCanvasClick}
+          onPointerDown={(e) => e.stopPropagation()}
           onPointerMove={handleCanvasPointerMove}
           onPointerLeave={handleCanvasPointerLeave}
+          onContextMenu={(e) => e.preventDefault()}
           style={{
             width: `${canvasCssSize.w}px`,
             height: `${canvasCssSize.h}px`,

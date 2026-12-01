@@ -12,13 +12,22 @@ interface AssemblyMinigameModalProps {
 
 export function AssemblyMinigameModal({ request, onComplete }: AssemblyMinigameModalProps) {
   const def = STRUCTURE_CATALOG[request.structureType];
-  const duration = request.duration;
+  const duration = Math.max(0.5, request.duration || 3.2);
   const MinigameComponent = MINIGAME_REGISTRY[request.structureType];
 
   const [timeLeft, setTimeLeft] = useState(duration);
   const [outcome, setOutcome] = useState<AssemblyQuality | null>(null);
   const finishedRef = useRef(false);
   const timeLeftRef = useRef(duration);
+  const completeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (completeTimerRef.current !== null) {
+        window.clearTimeout(completeTimerRef.current);
+      }
+    };
+  }, []);
 
   const finishMinigame = useCallback(
     (quality: AssemblyQuality) => {
@@ -30,7 +39,8 @@ export function AssemblyMinigameModal({ request, onComplete }: AssemblyMinigameM
       } else {
         gameAudio.playBuildRough();
       }
-      window.setTimeout(() => {
+      completeTimerRef.current = window.setTimeout(() => {
+        completeTimerRef.current = null;
         onComplete(quality);
       }, 600);
     },
@@ -38,11 +48,12 @@ export function AssemblyMinigameModal({ request, onComplete }: AssemblyMinigameM
   );
 
   useEffect(() => {
+    if (!def || !MinigameComponent) return;
     let rafId = 0;
     let last = performance.now();
 
     const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
 
       if (!finishedRef.current) {
@@ -59,7 +70,11 @@ export function AssemblyMinigameModal({ request, onComplete }: AssemblyMinigameM
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [finishMinigame]);
+  }, [def, MinigameComponent, finishMinigame]);
+
+  if (!def || !MinigameComponent) {
+    return null;
+  }
 
   const timerRatio = Math.max(0, timeLeft / duration);
 
