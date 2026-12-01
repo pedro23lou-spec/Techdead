@@ -6,6 +6,7 @@ export interface DayCycleInfo {
   period: DayPeriod;
   label: 'Manhã' | 'Dia/Tarde' | 'Noite';
   cycleElapsed: number;
+  clockTime: string;
   solarMultiplier: number;
   nightFactor: number;
   morningWarmth: number;
@@ -23,13 +24,23 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 /**
  * 6-minute full day cycle (360s):
- * - 0s..180s (3 min): Day (0..45s Manhã, 45..180s Dia/Tarde)
- * - 180s..360s (3 min): Night (Noite)
+ * - 0s..180s (3 min): Day 06:00..18:00 (0..45s Manhã, 45..180s Dia/Tarde)
+ * - 180s..360s (3 min): Night 18:00..06:00 (Noite)
  */
 export function getDayCycleInfo(cycleElapsedInput: number): DayCycleInfo {
   const cycleElapsed = Number.isFinite(cycleElapsedInput)
     ? Math.max(0, Math.min(DAY_DURATION, cycleElapsedInput))
     : 0;
+
+  // 24 simulated hours (1440 min) across 360 real seconds starting at 06:00 (360 min)
+  const elapsedSimMinutes = Math.min(
+    1439,
+    Math.floor((cycleElapsed / DAY_DURATION) * 1440)
+  );
+  const clockMinutes = (6 * 60 + elapsedSimMinutes) % 1440;
+  const clockHour = Math.floor(clockMinutes / 60);
+  const clockMin = clockMinutes % 60;
+  const clockTime = `${String(clockHour).padStart(2, '0')}:${String(clockMin).padStart(2, '0')}`;
 
   let period: DayPeriod;
   let label: 'Manhã' | 'Dia/Tarde' | 'Noite';
@@ -78,6 +89,7 @@ export function getDayCycleInfo(cycleElapsedInput: number): DayCycleInfo {
     period,
     label,
     cycleElapsed,
+    clockTime,
     solarMultiplier: clamp01(solarMultiplier),
     nightFactor,
     morningWarmth: clamp01(morningWarmth),

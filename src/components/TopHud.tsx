@@ -186,8 +186,8 @@ export function TopHud({
       {/* Dia / Período / Ciclo (3m dia + 3m noite) + Salvar / Resetar */}
       <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
         <div
-          className="flex items-center gap-1.5 text-xs sm:text-sm whitespace-nowrap shrink-0 px-2 py-1 rounded-lg bg-[#E6E0D2] border border-[#1B241B]/15"
-          title={`Ciclo de 6 minutos (3 min dia + 3 min noite) · Tempo total: ${formatClock(elapsedSeconds)}`}
+          className="flex items-center gap-1.5 text-xs sm:text-sm whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-[#E6E0D2] border border-[#1B241B]/15"
+          title={`Ciclo de 24h em 6 minutos (3 min dia + 3 min noite) · Tempo total: ${formatClock(elapsedSeconds)}`}
         >
           {cycleInfo.period === 'morning' ? (
             <Sunrise className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-600 shrink-0" />
@@ -197,6 +197,10 @@ export function TopHud({
             <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-700 fill-indigo-600 shrink-0" />
           )}
           <span className="font-semibold text-[#1B241B]">Dia {day}</span>
+          <span aria-hidden="true" className="text-slate-400">·</span>
+          <span className="font-mono-num font-bold text-slate-900 tabular-nums">
+            {cycleInfo.clockTime}
+          </span>
           <span aria-hidden="true" className="text-slate-400">·</span>
           <span
             className={`font-semibold ${
@@ -208,10 +212,6 @@ export function TopHud({
             }`}
           >
             {cycleInfo.label}
-          </span>
-          <span aria-hidden="true" className="text-slate-400">·</span>
-          <span className="font-mono-num font-bold text-slate-800">
-            {formatClock(cycleInfo.cycleElapsed)}/06:00
           </span>
         </div>
 
