@@ -236,4 +236,5 @@ export interface SavedGameState {
   loot: LootEntity[];
   scavengeSpots: ScavengeSpot[];
   stats: GameStats;
+  hordeTriggeredThisDay?: boolean;
 }

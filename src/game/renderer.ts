@@ -41,6 +41,8 @@ export interface RenderContextState {
   hoveredZombieId: string | null;
   hoveredSpotId: string | null;
   houseAttackFlash: number;
+  hordeWarningTimer: number;
+  hordeWarningDuration: number;
 }
 
 const INK = '#1B241B';
@@ -1377,9 +1379,95 @@ function drawDayNightAtmosphere(
   }
 }
 
+function drawHordeArrivalWarning(
+  ctx: CanvasRenderingContext2D,
+  time: number,
+  warningTimer: number,
+  warningDuration: number
+) {
+  if (warningTimer <= 0 || warningDuration <= 0) return;
+
+  const progress = 1 - Math.max(0, Math.min(1, warningTimer / warningDuration));
+  const fadeIn = Math.min(1, progress / 0.14);
+  const fadeOut = Math.min(1, warningTimer / 0.35);
+  const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut));
+  const pulse = 0.5 + 0.5 * Math.sin(time * 16);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Expanding soundwave arcs radiating downward from the top street gate
+  const gateX = CANVAS_WIDTH / 2;
+  const gateY = 46;
+  for (let i = 0; i < 3; i++) {
+    const wavePhase = (time * 1.45 + i * 0.33) % 1;
+    const radius = 28 + wavePhase * 105;
+    const waveAlpha = (1 - wavePhase) * 0.55;
+    ctx.strokeStyle = `rgba(239, 68, 68, ${waveAlpha})`;
+    ctx.lineWidth = 3 - wavePhase * 1.5;
+    ctx.beginPath();
+    ctx.arc(gateX, gateY, radius, 0.14 * Math.PI, 0.86 * Math.PI);
+    ctx.stroke();
+  }
+
+  // Subtle vibration ticks near the upper fence posts
+  const jitter = Math.sin(time * 42) * 2.5;
+  ctx.strokeStyle = `rgba(251, 146, 60, ${0.55 + pulse * 0.35})`;
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  for (const sign of [-1, 1]) {
+    const bx = gateX + sign * 86 + jitter * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(bx, 56);
+    ctx.lineTo(bx + sign * 10, 48);
+    ctx.moveTo(bx + sign * 4, 66);
+    ctx.lineTo(bx + sign * 15, 62);
+    ctx.stroke();
+  }
+
+  // Compact high-contrast warning badge near the gate
+  const bannerW = 266;
+  const bannerH = 34;
+  const bannerX = CANVAS_WIDTH / 2 - bannerW / 2 + jitter * 0.45;
+  const bannerY = 74;
+
+  ctx.fillStyle = `rgba(127, 29, 29, ${0.88 + pulse * 0.08})`;
+  ctx.strokeStyle = '#FCA5A5';
+  ctx.lineWidth = 2;
+  roundRectPath(ctx, bannerX, bannerY, bannerW, bannerH, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '700 15px Fredoka, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.strokeStyle = '#141B15';
+  ctx.lineWidth = 3;
+  const text = 'Barulho de horda chegando!';
+  ctx.strokeText(text, CANVAS_WIDTH / 2 + jitter * 0.45, bannerY + bannerH / 2 + 1);
+  ctx.fillStyle = '#FEF3C7';
+  ctx.fillText(text, CANVAS_WIDTH / 2 + jitter * 0.45, bannerY + bannerH / 2 + 1);
+
+  ctx.restore();
+}
+
 export function renderGameScene(ctx: CanvasRenderingContext2D, state: RenderContextState) {
   ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
   const cycle = getDayCycleInfo(state.cycleElapsed);
+
+  // Subtle camera vibration during the 2-3s horde arrival noise warning
+  const hasHordeShake = state.hordeWarningTimer > 0;
+  ctx.save();
+  if (hasHordeShake) {
+    const envelope = Math.sin(
+      Math.min(1, state.hordeWarningTimer / Math.max(0.1, state.hordeWarningDuration)) * Math.PI
+    );
+    const thud = 0.55 + 0.45 * Math.sin(state.time * 18);
+    const amp = (1.6 + envelope * 1.8) * thud;
+    const shakeX = Math.sin(state.time * 53) * amp;
+    const shakeY = Math.cos(state.time * 47) * amp * 0.75;
+    ctx.translate(shakeX, shakeY);
+  }
 
   drawCorridorsAndFrontYard(ctx);
   drawTopStreetAndGate(ctx);
@@ -1434,4 +1522,12 @@ export function renderGameScene(ctx: CanvasRenderingContext2D, state: RenderCont
     cycle.duskWarmth
   );
   drawEffects(ctx, state.effects);
+  drawHordeArrivalWarning(
+    ctx,
+    state.time,
+    state.hordeWarningTimer,
+    state.hordeWarningDuration
+  );
+
+  ctx.restore();
 }

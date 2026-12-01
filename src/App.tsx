@@ -55,6 +55,9 @@ import {
 
 const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v7';
 const SCRAP_LOOT_KINDS: ScrapLootKind[] = ['bolt', 'spring', 'gear'];
+const HORDE_TRIGGER_DEFENSES = 4;
+const HORDE_WARNING_DURATION = 2.6;
+const HORDE_COOLDOWN_SECONDS = 25;
 
 interface MutableWorld {
   time: number;
@@ -62,6 +65,12 @@ interface MutableWorld {
   dayTimer: number;
   nextSpawnTimer: number;
   waveCount: number;
+  hordeTriggeredThisDay: boolean;
+  hordeWarningTimer: number;
+  hordeSpawnRemaining: number;
+  hordeSpawnDelay: number;
+  hordeCooldown: number;
+  prevDefenseCount: number;
   energy: number;
   scrap: number;
   houseHp: number;
@@ -93,6 +102,12 @@ function createFreshWorld(): MutableWorld {
     dayTimer: DAY_DURATION,
     nextSpawnTimer: 2.0,
     waveCount: 0,
+    hordeTriggeredThisDay: false,
+    hordeWarningTimer: 0,
+    hordeSpawnRemaining: 0,
+    hordeSpawnDelay: 0,
+    hordeCooldown: 0,
+    prevDefenseCount: 0,
     energy: INITIAL_ENERGY,
     scrap: INITIAL_SCRAP,
     houseHp: HOUSE_MAX_HP,
@@ -153,29 +168,39 @@ function loadSavedWorld(): MutableWorld | null {
     fresh.survivor.hp = Math.max(1, Math.min(SURVIVOR_MAX_HP, finiteOr(parsed.survivorHp, SURVIVOR_MAX_HP)));
     fresh.survivor.retreatTimer = Math.max(0, finiteOr(parsed.survivorRetreatTimer, 0));
 
+    const loadedDayTimer = Math.max(1, finiteOr(parsed.dayTimer, DAY_DURATION));
+    const loadedCycleElapsed = Math.max(0, DAY_DURATION - loadedDayTimer);
+    const loadedStructures: StructureEntity[] = Array.isArray(parsed.structures)
+      ? parsed.structures
+          .filter((s) => s && (s.type === 'solar_panel' || s.type === 'scrap_launcher'))
+          .map((s) => ({
+            ...s,
+            hp: Math.max(1, finiteOr(s.hp, 85)),
+            maxHp: Math.max(1, finiteOr(s.maxHp, 85)),
+            aimAngle: finiteOr(s.aimAngle, -Math.PI / 2),
+            cooldown: Math.max(0, finiteOr(s.cooldown, 0.3)),
+            recoil: Math.max(0, finiteOr(s.recoil, 0)),
+            energyTickAcc: Math.max(0, finiteOr(s.energyTickAcc, 0)),
+            hitFlash: Math.max(0, finiteOr(s.hitFlash, 0)),
+          }))
+      : [];
+    const loadedDefenses = loadedStructures.filter((s) => s.type === 'scrap_launcher').length;
+
     return {
       ...fresh,
       day: Math.max(1, Math.floor(finiteOr(parsed.day, 1))),
-      dayTimer: Math.max(1, finiteOr(parsed.dayTimer, DAY_DURATION)),
+      dayTimer: loadedDayTimer,
       nextSpawnTimer: Math.max(0.5, finiteOr(parsed.nextSpawnTimer, 2.0)),
       waveCount: Math.max(0, Math.floor(finiteOr(parsed.waveCount, 0))),
+      hordeTriggeredThisDay:
+        typeof parsed.hordeTriggeredThisDay === 'boolean'
+          ? parsed.hordeTriggeredThisDay
+          : loadedCycleElapsed >= DAY_DURATION / 2 || loadedDefenses >= HORDE_TRIGGER_DEFENSES,
+      prevDefenseCount: loadedDefenses,
       energy: Math.max(0, Math.min(MAX_ENERGY, finiteOr(parsed.energy, INITIAL_ENERGY))),
       scrap: Math.max(0, Math.floor(finiteOr(parsed.scrap, INITIAL_SCRAP))),
       houseHp: Math.max(1, Math.min(HOUSE_MAX_HP, finiteOr(parsed.houseHp, HOUSE_MAX_HP))),
-      structures: Array.isArray(parsed.structures)
-        ? parsed.structures
-            .filter((s) => s && (s.type === 'solar_panel' || s.type === 'scrap_launcher'))
-            .map((s) => ({
-              ...s,
-              hp: Math.max(1, finiteOr(s.hp, 85)),
-              maxHp: Math.max(1, finiteOr(s.maxHp, 85)),
-              aimAngle: finiteOr(s.aimAngle, -Math.PI / 2),
-              cooldown: Math.max(0, finiteOr(s.cooldown, 0.3)),
-              recoil: Math.max(0, finiteOr(s.recoil, 0)),
-              energyTickAcc: Math.max(0, finiteOr(s.energyTickAcc, 0)),
-              hitFlash: Math.max(0, finiteOr(s.hitFlash, 0)),
-            }))
-        : [],
+      structures: loadedStructures,
       zombies: Array.isArray(parsed.zombies)
         ? parsed.zombies
             .filter((z) => z && Number.isFinite(z.x) && Number.isFinite(z.y))
@@ -470,6 +495,7 @@ export default function App() {
       loot: w.loot,
       scavengeSpots: w.scavengeSpots,
       stats: w.stats,
+      hordeTriggeredThisDay: w.hordeTriggeredThisDay,
     };
 
     try {
@@ -987,6 +1013,54 @@ export default function App() {
           w.day += 1;
           w.stats.day = w.day;
           w.dayTimer = DAY_DURATION;
+          w.hordeTriggeredThisDay = false;
+        }
+
+        // Small horde event: triggers once per day cycle when EITHER
+        // (1) player reaches 4 defenses placed in yard OR (2) clock hits 18:00
+        w.hordeCooldown = Math.max(0, w.hordeCooldown - dt);
+        const currentDefenseCount = w.structures.filter(
+          (s) => s.type === 'scrap_launcher'
+        ).length;
+        const reachedFourDefenses =
+          w.prevDefenseCount < HORDE_TRIGGER_DEFENSES &&
+          currentDefenseCount >= HORDE_TRIGGER_DEFENSES;
+        w.prevDefenseCount = currentDefenseCount;
+
+        const cycleElapsedNow = Math.max(0, DAY_DURATION - w.dayTimer);
+        const reachedSunset1800 = cycleElapsedNow >= DAY_DURATION / 2;
+
+        if (
+          !w.hordeTriggeredThisDay &&
+          w.hordeWarningTimer <= 0 &&
+          w.hordeSpawnRemaining <= 0 &&
+          w.hordeCooldown <= 0 &&
+          (reachedFourDefenses || reachedSunset1800)
+        ) {
+          w.hordeTriggeredThisDay = true;
+          w.hordeWarningTimer = HORDE_WARNING_DURATION;
+          w.hordeSpawnRemaining = Math.random() < 0.5 ? 4 : 5;
+          w.hordeSpawnDelay = 0;
+          w.hordeCooldown = HORDE_COOLDOWN_SECONDS;
+          gameAudio.playHordeWarning();
+        }
+
+        if (w.hordeWarningTimer > 0) {
+          w.hordeWarningTimer = Math.max(0, w.hordeWarningTimer - dt);
+        } else if (w.hordeSpawnRemaining > 0) {
+          w.hordeSpawnDelay -= dt;
+          if (w.hordeSpawnDelay <= 0) {
+            const minX = FRONT_YARD_CONFIG.gridX + 28;
+            const maxX =
+              FRONT_YARD_CONFIG.gridX +
+              FRONT_YARD_CONFIG.cols * FRONT_YARD_CONFIG.cellW -
+              28;
+            const spawnX = minX + Math.random() * (maxX - minX);
+            spawnSingleZombieAt(spawnX, FRONT_YARD_CONFIG.spawnY - 8, 'common');
+            w.hordeSpawnRemaining -= 1;
+            w.hordeSpawnDelay = 0.44;
+            w.nextSpawnTimer = Math.max(w.nextSpawnTimer, 6.5);
+          }
         }
 
         w.nextSpawnTimer -= dt;
@@ -1712,6 +1786,8 @@ export default function App() {
               hoveredZombieId: hoverRef.current.zombieId,
               hoveredSpotId: hoverRef.current.spotId,
               houseAttackFlash: w.houseAttackFlash,
+              hordeWarningTimer: w.hordeWarningTimer,
+              hordeWarningDuration: HORDE_WARNING_DURATION,
             });
           }
         }

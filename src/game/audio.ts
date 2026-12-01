@@ -87,6 +87,13 @@ class GameAudioEngine {
     this.playTone(130, 0.24, 'sawtooth', 0.07, 75, 0.18);
   }
 
+  public playHordeWarning() {
+    this.playTone(105, 0.28, 'sawtooth', 0.08, 72);
+    this.playTone(155, 0.22, 'triangle', 0.07, 110, 0.18);
+    this.playTone(95, 0.34, 'sawtooth', 0.085, 62, 0.36);
+    this.playTone(220, 0.2, 'triangle', 0.06, 165, 0.55);
+  }
+
   public playScavengeFound() {
     this.playTone(490, 0.08, 'sine', 0.06, 650);
     this.playTone(650, 0.11, 'triangle', 0.06, 780, 0.06);
