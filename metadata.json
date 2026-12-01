@@ -1,0 +1,6 @@
+{
+  "name": "Guardião do Quintal",
+  "description": "Protótipo de defesa de base pós-apocalíptica em 2D com visual colorido, faixas horizontais, sobrevivente construtor e minigames de montagem.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
