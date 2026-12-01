@@ -32,6 +32,7 @@ import {
   getCellCenter,
   getCellFromPoint,
 } from './game/catalog';
+import { getDayCycleInfo } from './game/dayCycle';
 import { renderGameScene } from './game/renderer';
 import { acquireWeaponTarget, clampAimAngle } from './game/targeting';
 import {
@@ -51,7 +52,7 @@ import {
   ZombieEntity,
 } from './game/types';
 
-const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v6';
+const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v7';
 const SCRAP_LOOT_KINDS: ScrapLootKind[] = ['bolt', 'spring', 'gear'];
 
 interface MutableWorld {
@@ -138,7 +139,7 @@ function loadSavedWorld(): MutableWorld | null {
     const parsed = JSON.parse(raw) as SavedGameState;
     if (
       !parsed ||
-      parsed.version !== 6 ||
+      parsed.version !== 7 ||
       !Number.isFinite(parsed.houseHp) ||
       parsed.houseHp <= 0 ||
       !Number.isFinite(parsed.survivorHp) ||
@@ -276,6 +277,7 @@ export default function App() {
       survivorHp: w.survivor.hp,
       survivorRetreatTimer: w.survivor.retreatTimer,
       day: w.day,
+      cycleElapsed: Math.max(0, DAY_DURATION - w.dayTimer),
       elapsedSeconds: w.stats.elapsedSeconds,
       buildBusy: false,
     };
@@ -308,18 +310,22 @@ export default function App() {
 
   const syncHudFromWorld = useCallback(() => {
     const w = worldRef.current;
-    let energyGen = 0;
+    const cycleElapsed = Math.max(0, Math.min(DAY_DURATION, DAY_DURATION - w.dayTimer));
+    const cycle = getDayCycleInfo(cycleElapsed);
+    let rawEnergyGen = 0;
     let energyUpkeep = 0;
     let hasUnpowered = false;
 
     for (const s of w.structures) {
       const def = STRUCTURE_CATALOG[s.type];
-      energyGen += def.energyPerSecond;
+      rawEnergyGen += def.energyPerSecond;
       energyUpkeep += def.energyUpkeepPerSecond;
       if (def.energyUpkeepPerSecond > 0 && !s.powered) {
         hasUnpowered = true;
       }
     }
+
+    const energyGen = Math.round(rawEnergyGen * cycle.solarMultiplier * 10) / 10;
 
     const isBuildBusy =
       w.survivor.task?.kind === 'build' || w.survivor.task?.kind === 'repair';
@@ -335,6 +341,7 @@ export default function App() {
       survivorHp: w.survivor.hp,
       survivorRetreatTimer: w.survivor.retreatTimer,
       day: w.day,
+      cycleElapsed,
       elapsedSeconds: w.stats.elapsedSeconds,
       buildBusy: isBuildBusy,
     });
@@ -422,7 +429,7 @@ export default function App() {
     }
 
     const payload: SavedGameState = {
-      version: 6,
+      version: 7,
       zone: 'front',
       day: w.day,
       dayTimer: w.dayTimer,
@@ -1226,12 +1233,13 @@ export default function App() {
           w.loot = remainingLoot;
         }
 
-        // Continuous Solar Energy Grid: Generation vs Gadget Upkeep
+        // Continuous Solar Energy Grid: Day/Night Solar Curve vs Gadget Upkeep
+        const cycleInfo = getDayCycleInfo(Math.max(0, DAY_DURATION - w.dayTimer));
         let totalGen = 0;
         let totalUpkeep = 0;
         for (const s of w.structures) {
           const def = STRUCTURE_CATALOG[s.type];
-          totalGen += def.energyPerSecond;
+          totalGen += def.energyPerSecond * cycleInfo.solarMultiplier;
           totalUpkeep += def.energyUpkeepPerSecond;
         }
 
@@ -1257,21 +1265,27 @@ export default function App() {
           }
 
           if (s.type === 'solar_panel') {
-            s.energyTickAcc += dt;
-            if (s.energyTickAcc >= 2.0) {
-              s.energyTickAcc -= 2.0;
-              const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
-              w.effects.push({
-                id: makeId('fx'),
-                x: center.x + (Math.random() * 14 - 7),
-                y: center.y - 22,
-                vy: -24,
-                life: 0.75,
-                maxLife: 0.75,
-                kind: 'energy',
-                color: '#F59E0B',
-                label: `+${def.energyPerSecond * 2}⚡`,
-              });
+            const effectivePanelRate = def.energyPerSecond * cycleInfo.solarMultiplier;
+            if (effectivePanelRate > 0.25) {
+              s.energyTickAcc += dt;
+              if (s.energyTickAcc >= 2.0) {
+                s.energyTickAcc -= 2.0;
+                const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
+                const tickAmount = Math.round(effectivePanelRate * 2 * 10) / 10;
+                w.effects.push({
+                  id: makeId('fx'),
+                  x: center.x + (Math.random() * 14 - 7),
+                  y: center.y - 22,
+                  vy: -24,
+                  life: 0.75,
+                  maxLife: 0.75,
+                  kind: 'energy',
+                  color: '#F59E0B',
+                  label: `+${tickAmount}⚡`,
+                });
+              }
+            } else {
+              s.energyTickAcc = 0;
             }
           } else if (def.targeting) {
             s.cooldown = Math.max(0, s.cooldown - dt);
@@ -1599,6 +1613,7 @@ export default function App() {
             ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             renderGameScene(ctx, {
               time: w.time,
+              cycleElapsed: Math.max(0, Math.min(DAY_DURATION, DAY_DURATION - w.dayTimer)),
               houseHp: w.houseHp,
               energy: w.energy,
               scrap: w.scrap,
@@ -1649,6 +1664,7 @@ export default function App() {
         survivorHp={hudState.survivorHp}
         survivorRetreatTimer={hudState.survivorRetreatTimer}
         day={hudState.day}
+        cycleElapsed={hudState.cycleElapsed}
         elapsedSeconds={hudState.elapsedSeconds}
         muted={muted}
         justSaved={justSaved}

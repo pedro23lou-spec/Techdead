@@ -7,6 +7,7 @@ import {
   STRUCTURE_CATALOG,
   getCellCenter,
 } from './catalog';
+import { getDayCycleInfo } from './dayCycle';
 import { getWeaponMaxRangePx } from './targeting';
 import {
   FloatingEffect,
@@ -22,6 +23,7 @@ import {
 
 export interface RenderContextState {
   time: number;
+  cycleElapsed: number;
   houseHp: number;
   energy: number;
   scrap: number;
@@ -612,7 +614,8 @@ function drawSolarPanelTopDown(
   y: number,
   time: number,
   hitFlash: number,
-  quality: 'perfect' | 'rough'
+  quality: 'perfect' | 'rough',
+  solarMultiplier = 1
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -625,15 +628,16 @@ function drawSolarPanelTopDown(
     ctx.rotate(0.08);
   }
 
-  const coilGlow = 0.65 + Math.sin(time * 4) * 0.35;
-  ctx.fillStyle = '#D97706';
+  const activeSolar = solarMultiplier > 0.12;
+  const coilGlow = activeSolar ? (0.45 + Math.sin(time * 4) * 0.3) * solarMultiplier : 0.08;
+  ctx.fillStyle = activeSolar ? '#D97706' : '#785B3A';
   ctx.strokeStyle = INK;
   ctx.lineWidth = 2.4;
   roundRectPath(ctx, -11, 17, 22, 11, 4);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = `rgba(253, 224, 71, ${coilGlow})`;
+  ctx.fillStyle = activeSolar ? `rgba(253, 224, 71, ${coilGlow})` : '#475569';
   ctx.beginPath();
   ctx.arc(0, 22.5, 3.2, 0, Math.PI * 2);
   ctx.fill();
@@ -645,7 +649,7 @@ function drawSolarPanelTopDown(
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#1E3A8A';
+  ctx.fillStyle = activeSolar ? '#1E3A8A' : '#172554';
   roundRectPath(ctx, -26, -20, 52, 36, 3);
   ctx.fill();
 
@@ -778,7 +782,8 @@ function drawStructure(
   s: StructureEntity,
   time: number,
   isHovered: boolean,
-  selectedTool: WorkbenchTool
+  selectedTool: WorkbenchTool,
+  solarMultiplier: number
 ) {
   const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
 
@@ -795,7 +800,7 @@ function drawStructure(
   }
 
   if (s.type === 'solar_panel') {
-    drawSolarPanelTopDown(ctx, center.x, center.y, time, s.hitFlash, s.quality);
+    drawSolarPanelTopDown(ctx, center.x, center.y, time, s.hitFlash, s.quality, solarMultiplier);
   } else {
     drawBallLauncherTopDown(
       ctx,
@@ -1066,7 +1071,8 @@ function drawMetallicScrapLoot(
   ctx: CanvasRenderingContext2D,
   item: LootEntity,
   isHovered: boolean,
-  time: number
+  time: number,
+  nightFactor: number
 ) {
   const bob = Math.sin(time * 3.8 + item.bobPhase) * 2;
 
@@ -1074,12 +1080,16 @@ function drawMetallicScrapLoot(
   ctx.translate(item.x, item.y + bob);
 
   const ringR = isHovered ? 24 : 19 + Math.sin(time * 4.5 + item.bobPhase) * 1.8;
-  ctx.fillStyle = isHovered ? 'rgba(248, 250, 252, 0.56)' : 'rgba(226, 232, 240, 0.34)';
+  ctx.fillStyle = isHovered
+    ? 'rgba(248, 250, 252, 0.62)'
+    : `rgba(226, 232, 240, ${0.34 + nightFactor * 0.2})`;
   ctx.beginPath();
   ctx.arc(0, 0, ringR, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = isHovered ? 'rgba(248, 250, 252, 0.85)' : 'rgba(241, 245, 249, 0.45)';
+  ctx.strokeStyle = isHovered
+    ? 'rgba(248, 250, 252, 0.9)'
+    : `rgba(241, 245, 249, ${0.45 + nightFactor * 0.25})`;
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(0, 0, ringR - 2, 0, Math.PI * 2);
@@ -1223,8 +1233,91 @@ function drawEffects(ctx: CanvasRenderingContext2D, effects: FloatingEffect[]) {
   }
 }
 
+function drawDayNightAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  state: RenderContextState,
+  nightFactor: number,
+  morningWarmth: number,
+  duskWarmth: number
+) {
+  if (morningWarmth > 0.01) {
+    ctx.save();
+    ctx.fillStyle = `rgba(255, 232, 180, ${0.14 * morningWarmth})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    ctx.restore();
+  }
+
+  if (duskWarmth > 0.01) {
+    ctx.save();
+    ctx.fillStyle = `rgba(232, 118, 58, ${0.16 * duskWarmth})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    ctx.restore();
+  }
+
+  if (nightFactor > 0.01) {
+    ctx.save();
+    // Cool nocturnal shadow wash — dark & tense while keeping all units readable
+    ctx.fillStyle = `rgba(12, 20, 42, ${0.44 * nightFactor})`;
+    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    // Subtle warm house porch lantern spill
+    const porchGrad = ctx.createRadialGradient(
+      CANVAS_WIDTH / 2,
+      774,
+      10,
+      CANVAS_WIDTH / 2,
+      755,
+      165
+    );
+    porchGrad.addColorStop(0, `rgba(253, 224, 130, ${0.26 * nightFactor})`);
+    porchGrad.addColorStop(1, 'rgba(253, 224, 130, 0)');
+    ctx.fillStyle = porchGrad;
+    ctx.beginPath();
+    ctx.arc(CANVAS_WIDTH / 2, 755, 165, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Survivor tactical light aura when outside in the yard
+    if (state.survivor.retreatTimer <= 0) {
+      const survGrad = ctx.createRadialGradient(
+        state.survivor.x,
+        state.survivor.y,
+        6,
+        state.survivor.x,
+        state.survivor.y,
+        95
+      );
+      survGrad.addColorStop(0, `rgba(254, 243, 199, ${0.22 * nightFactor})`);
+      survGrad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+      ctx.fillStyle = survGrad;
+      ctx.beginPath();
+      ctx.arc(state.survivor.x, state.survivor.y, 95, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Turret indicator glow in the dark
+    for (const s of state.structures) {
+      if (s.type === 'scrap_launcher') {
+        const center = getCellCenter(FRONT_YARD_CONFIG, s.row, s.col);
+        const ledColor = s.powered
+          ? `rgba(34, 197, 94, ${0.24 * nightFactor})`
+          : `rgba(239, 68, 68, ${0.24 * nightFactor})`;
+        const g = ctx.createRadialGradient(center.x, center.y, 4, center.x, center.y, 46);
+        g.addColorStop(0, ledColor);
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, 46, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
 export function renderGameScene(ctx: CanvasRenderingContext2D, state: RenderContextState) {
   ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  const cycle = getDayCycleInfo(state.cycleElapsed);
 
   drawCorridorsAndFrontYard(ctx);
   drawTopStreetAndGate(ctx);
@@ -1239,12 +1332,19 @@ export function renderGameScene(ctx: CanvasRenderingContext2D, state: RenderCont
       s,
       state.time,
       state.hoveredStructureId === s.id,
-      state.selectedTool
+      state.selectedTool,
+      cycle.solarMultiplier
     );
   }
 
   for (const item of state.loot) {
-    drawMetallicScrapLoot(ctx, item, state.hoveredLootId === item.id, state.time);
+    drawMetallicScrapLoot(
+      ctx,
+      item,
+      state.hoveredLootId === item.id,
+      state.time,
+      cycle.nightFactor
+    );
   }
 
   const targetedZombieId =
@@ -1264,5 +1364,12 @@ export function renderGameScene(ctx: CanvasRenderingContext2D, state: RenderCont
   }
 
   drawSurvivorTopDown(ctx, state.survivor, state.time);
+  drawDayNightAtmosphere(
+    ctx,
+    state,
+    cycle.nightFactor,
+    cycle.morningWarmth,
+    cycle.duskWarmth
+  );
   drawEffects(ctx, state.effects);
 }

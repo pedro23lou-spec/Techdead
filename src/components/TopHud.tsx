@@ -1,5 +1,18 @@
-import { Clock, Heart, Home, Nut, RotateCcw, Save, Volume2, VolumeX, Zap } from 'lucide-react';
+import {
+  Heart,
+  Home,
+  Moon,
+  Nut,
+  RotateCcw,
+  Save,
+  Sun,
+  Sunrise,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
 import { HOUSE_MAX_HP, SURVIVOR_MAX_HP } from '../game/catalog';
+import { getDayCycleInfo } from '../game/dayCycle';
 
 interface TopHudProps {
   energy: number;
@@ -12,6 +25,7 @@ interface TopHudProps {
   survivorHp: number;
   survivorRetreatTimer: number;
   day: number;
+  cycleElapsed: number;
   elapsedSeconds: number;
   muted: boolean;
   justSaved: boolean;
@@ -38,6 +52,7 @@ export function TopHud({
   survivorHp,
   survivorRetreatTimer,
   day,
+  cycleElapsed,
   elapsedSeconds,
   muted,
   justSaved,
@@ -46,8 +61,10 @@ export function TopHud({
   onToggleMute,
 }: TopHudProps) {
   const hpPercent = Math.max(0, Math.min(100, (houseHp / HOUSE_MAX_HP) * 100));
+  const formattedGen = Number.isInteger(energyGen) ? String(energyGen) : energyGen.toFixed(1);
   const deficit = energyUpkeep > energyGen;
   const retreating = survivorRetreatTimer > 0;
+  const cycleInfo = getDayCycleInfo(cycleElapsed);
 
   return (
     <header className="w-full bg-[#F1EDE4] border-b-2 border-[#1B241B]/20 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 shrink-0 z-10 shadow-xs">
@@ -82,7 +99,7 @@ export function TopHud({
                 : 'text-emerald-800'
             }`}
           >
-            +{energyGen}/-{energyUpkeep}/s
+            +{formattedGen}/-{energyUpkeep}/s
           </span>
         </div>
 
@@ -166,14 +183,35 @@ export function TopHud({
         </div>
       </div>
 
-      {/* Dia / Tempo ativo + Salvar / Resetar */}
+      {/* Dia / Período / Ciclo (3m dia + 3m noite) + Salvar / Resetar */}
       <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
-        <div className="flex items-center gap-1.5 text-xs sm:text-sm whitespace-nowrap shrink-0">
-          <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-700 shrink-0" />
+        <div
+          className="flex items-center gap-1.5 text-xs sm:text-sm whitespace-nowrap shrink-0 px-2 py-1 rounded-lg bg-[#E6E0D2] border border-[#1B241B]/15"
+          title={`Ciclo de 6 minutos (3 min dia + 3 min noite) · Tempo total: ${formatClock(elapsedSeconds)}`}
+        >
+          {cycleInfo.period === 'morning' ? (
+            <Sunrise className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-orange-600 shrink-0" />
+          ) : cycleInfo.period === 'day' ? (
+            <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-600 fill-amber-400 shrink-0" />
+          ) : (
+            <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-700 fill-indigo-600 shrink-0" />
+          )}
           <span className="font-semibold text-[#1B241B]">Dia {day}</span>
           <span aria-hidden="true" className="text-slate-400">·</span>
+          <span
+            className={`font-semibold ${
+              cycleInfo.period === 'night'
+                ? 'text-indigo-900'
+                : cycleInfo.period === 'morning'
+                ? 'text-orange-800'
+                : 'text-amber-900'
+            }`}
+          >
+            {cycleInfo.label}
+          </span>
+          <span aria-hidden="true" className="text-slate-400">·</span>
           <span className="font-mono-num font-bold text-slate-800">
-            {formatClock(elapsedSeconds)}
+            {formatClock(cycleInfo.cycleElapsed)}/06:00
           </span>
         </div>
 

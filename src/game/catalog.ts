@@ -14,7 +14,7 @@ export const CANVAS_HEIGHT = 920;
 export const INITIAL_SCRAP = 0;
 export const INITIAL_ENERGY = 0;
 export const MAX_ENERGY = 160;
-export const DAY_DURATION = 75;
+export const DAY_DURATION = 360; // 3 min de dia + 3 min de noite (6 min por dia)
 export const HOUSE_MAX_HP = 100;
 export const HOUSE_PASSIVE_REGEN = 0.14; // recuperação muito lenta quando fora de ataque
 
