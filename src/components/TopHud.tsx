@@ -1,14 +1,11 @@
 import {
   Heart,
   Home,
+  Menu,
   Moon,
   Nut,
-  RotateCcw,
-  Save,
   Sun,
   Sunrise,
-  Volume2,
-  VolumeX,
   Zap,
 } from 'lucide-react';
 import { HOUSE_MAX_HP, SURVIVOR_MAX_HP } from '../game/catalog';
@@ -27,11 +24,7 @@ interface TopHudProps {
   day: number;
   cycleElapsed: number;
   elapsedSeconds: number;
-  muted: boolean;
-  justSaved: boolean;
-  onSave: () => void;
-  onReset: () => void;
-  onToggleMute: () => void;
+  onOpenMenu: () => void;
 }
 
 function formatClock(seconds: number): string {
@@ -54,11 +47,7 @@ export function TopHud({
   day,
   cycleElapsed,
   elapsedSeconds,
-  muted,
-  justSaved,
-  onSave,
-  onReset,
-  onToggleMute,
+  onOpenMenu,
 }: TopHudProps) {
   const hpPercent = Math.max(0, Math.min(100, (houseHp / HOUSE_MAX_HP) * 100));
   const formattedGen = Number.isInteger(energyGen) ? String(energyGen) : energyGen.toFixed(1);
@@ -183,8 +172,8 @@ export function TopHud({
         </div>
       </div>
 
-      {/* Dia / Período / Ciclo (3m dia + 3m noite) + Salvar / Resetar */}
-      <div className="flex flex-wrap items-center gap-2 shrink-0 ml-auto">
+      {/* Dia / Relógio / Período + Botão Menu ☰ */}
+      <div className="flex items-center gap-2.5 shrink-0 ml-auto">
         <div
           className="flex items-center gap-1.5 text-xs sm:text-sm whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg bg-[#E6E0D2] border border-[#1B241B]/15"
           title={`Ciclo de 24h em 6 minutos (3 min dia + 3 min noite) · Tempo total: ${formatClock(elapsedSeconds)}`}
@@ -217,20 +206,6 @@ export function TopHud({
 
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            e.currentTarget.blur();
-            onSave();
-          }}
-          aria-label="Salvar partida"
-          className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700"
-        >
-          <Save className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">{justSaved ? 'Salvo' : 'Salvar'}</span>
-        </button>
-
-        <button
-          type="button"
           onKeyDown={(e) => {
             if (e.key === ' ') {
               e.preventDefault();
@@ -239,26 +214,13 @@ export function TopHud({
           onClick={(e) => {
             e.stopPropagation();
             e.currentTarget.blur();
-            onReset();
+            onOpenMenu();
           }}
-          aria-label="Resetar partida"
-          className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-red-50 hover:border-red-300 hover:text-red-800 text-[#1B241B] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
+          aria-label="Abrir menu"
+          title="Menu"
+          className="min-w-[40px] min-h-[40px] px-2.5 py-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700"
         >
-          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Resetar</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            e.currentTarget.blur();
-            onToggleMute();
-          }}
-          aria-label={muted ? 'Ativar som' : 'Silenciar som'}
-          className="p-1.5 sm:p-2 rounded-lg border border-[#1B241B]/25 bg-[#FAF8F4] hover:bg-white text-[#1B241B] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-700"
-        >
-          {muted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4" />}
+          <Menu className="w-5 h-5" />
         </button>
       </div>
     </header>

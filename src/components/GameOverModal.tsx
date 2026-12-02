@@ -1,9 +1,10 @@
-import { RotateCcw, ShieldAlert } from 'lucide-react';
+import { Home, RotateCcw, ShieldAlert } from 'lucide-react';
 import { GameStats } from '../game/types';
 
 interface GameOverModalProps {
   stats: GameStats;
   onRestart: () => void;
+  onMainMenu: () => void;
 }
 
 function formatDuration(seconds: number): string {
@@ -13,7 +14,7 @@ function formatDuration(seconds: number): string {
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
-export function GameOverModal({ stats, onRestart }: GameOverModalProps) {
+export function GameOverModal({ stats, onRestart, onMainMenu }: GameOverModalProps) {
   const survivorDied = stats.deathCause === 'survivor_killed';
 
   return (
@@ -69,14 +70,25 @@ export function GameOverModal({ stats, onRestart }: GameOverModalProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onRestart}
-          className="w-full py-3 rounded-xl bg-[#35605A] hover:bg-[#2B4F4A] text-white font-display text-base font-bold flex items-center justify-center gap-2 border-2 border-[#1B241B] cursor-pointer transition-colors"
-        >
-          <RotateCcw className="w-4 h-4" />
-          <span>Nova Partida</span>
-        </button>
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            onClick={onRestart}
+            className="w-full py-3 rounded-xl bg-[#35605A] hover:bg-[#2B4F4A] text-white font-display text-base font-bold flex items-center justify-center gap-2 border-2 border-[#1B241B] cursor-pointer transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Nova Partida</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onMainMenu}
+            className="w-full py-2.5 rounded-xl bg-[#FAF8F4] hover:bg-white text-[#1B241B] font-semibold text-sm flex items-center justify-center gap-2 border border-[#1B241B]/25 cursor-pointer transition-colors"
+          >
+            <Home className="w-4 h-4" />
+            <span>Menu Principal</span>
+          </button>
+        </div>
       </div>
     </div>
   );

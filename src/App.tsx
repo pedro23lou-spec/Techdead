@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { AssemblyMinigameModal } from './components/AssemblyMinigameModal';
 import { GameOverModal } from './components/GameOverModal';
+import { PauseMenuModal } from './components/PauseMenuModal';
+import { StartMenuScreen } from './components/StartMenuScreen';
 import { TopHud } from './components/TopHud';
 import { Workbench } from './components/Workbench';
 import { gameAudio } from './game/audio';
@@ -34,6 +36,13 @@ import {
 } from './game/catalog';
 import { getDayCycleInfo } from './game/dayCycle';
 import { renderGameScene } from './game/renderer';
+import {
+  SavedGameSummary,
+  clearSavedGame,
+  getSavedGameSummary,
+  loadRawSavedGame,
+  writeSavedGame,
+} from './game/save';
 import { acquireWeaponTarget, clampAimAngle } from './game/targeting';
 import {
   AssemblyQuality,
@@ -53,7 +62,6 @@ import {
   ZombieType,
 } from './game/types';
 
-const SAVE_STORAGE_KEY = 'guardiao_do_quintal_save_v7';
 const SCRAP_LOOT_KINDS: ScrapLootKind[] = ['bolt', 'spring', 'gear'];
 const HORDE_TRIGGER_DEFENSES = 4;
 const HORDE_WARNING_DURATION = 2.6;
@@ -150,19 +158,8 @@ function createFreshWorld(): MutableWorld {
 
 function loadSavedWorld(): MutableWorld | null {
   try {
-    const raw = localStorage.getItem(SAVE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SavedGameState;
-    if (
-      !parsed ||
-      parsed.version !== 7 ||
-      !Number.isFinite(parsed.houseHp) ||
-      parsed.houseHp <= 0 ||
-      !Number.isFinite(parsed.survivorHp) ||
-      parsed.survivorHp <= 0
-    ) {
-      return null;
-    }
+    const parsed = loadRawSavedGame();
+    if (!parsed) return null;
 
     const fresh = createFreshWorld();
     fresh.survivor.hp = Math.max(1, Math.min(SURVIVOR_MAX_HP, finiteOr(parsed.survivorHp, SURVIVOR_MAX_HP)));
@@ -245,6 +242,18 @@ export default function App() {
     worldRef.current = loadSavedWorld() ?? createFreshWorld();
   }
 
+  const [screenMode, setScreenMode] = useState<'menu' | 'playing'>('menu');
+  const screenModeRef = useRef<'menu' | 'playing'>('menu');
+  screenModeRef.current = screenMode;
+
+  const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
+  const pauseMenuOpenRef = useRef(false);
+  pauseMenuOpenRef.current = pauseMenuOpen;
+
+  const [savedSummary, setSavedSummary] = useState<SavedGameSummary | null>(() =>
+    getSavedGameSummary()
+  );
+
   const [canvasCssSize, setCanvasCssSize] = useState<{ w: number; h: number }>({
     w: 580,
     h: 650,
@@ -317,6 +326,7 @@ export default function App() {
   });
 
   useEffect(() => {
+    if (screenMode !== 'playing') return;
     const el = stageRef.current;
     if (!el) return;
 
@@ -339,7 +349,7 @@ export default function App() {
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [screenMode]);
 
   const syncHudFromWorld = useCallback(() => {
     const w = worldRef.current;
@@ -383,13 +393,11 @@ export default function App() {
   const triggerPermadeath = useCallback(
     (cause: DeathCause) => {
       const w = worldRef.current;
-      try {
-        localStorage.removeItem(SAVE_STORAGE_KEY);
-      } catch {
-        // Ignore
-      }
+      clearSavedGame();
+      setSavedSummary(null);
       gameAudio.playGameOver();
       setSelectedTool(null);
+      setPauseMenuOpen(false);
       activeMinigameRef.current = null;
       setActiveMinigame(null);
       setGameOverStats({ ...w.stats, deathCause: cause });
@@ -469,7 +477,7 @@ export default function App() {
     );
   }, [spawnSingleZombieAt]);
 
-  const handleSave = useCallback(() => {
+  const persistWorldToStorage = useCallback((showFeedback: boolean) => {
     const w = worldRef.current;
     if (w.houseHp <= 0 || w.survivor.hp <= 0) return;
 
@@ -498,36 +506,111 @@ export default function App() {
       hordeTriggeredThisDay: w.hordeTriggeredThisDay,
     };
 
-    try {
-      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
+    if (writeSavedGame(payload) && showFeedback) {
       gameAudio.playSelect();
       setJustSaved(true);
-      window.setTimeout(() => setJustSaved(false), 1400);
-    } catch {
-      // Ignore storage quota errors
+      window.setTimeout(() => setJustSaved(false), 1600);
     }
   }, []);
 
+  const handleSave = useCallback(() => {
+    persistWorldToStorage(true);
+  }, [persistWorldToStorage]);
+
   const handleReset = useCallback(() => {
-    try {
-      localStorage.removeItem(SAVE_STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
+    clearSavedGame();
     worldRef.current = createFreshWorld();
     setSelectedTool(null);
     activeMinigameRef.current = null;
     setActiveMinigame(null);
     setGameOverStats(null);
+    setPauseMenuOpen(false);
+    setRuntimeError(null);
+    setSavedSummary(null);
+    gameAudio.playSelect();
+    syncHudFromWorld();
+    setScreenMode('playing');
+  }, [syncHudFromWorld]);
+
+  const handleContinueFromMenu = useCallback(() => {
+    const loaded = loadSavedWorld();
+    worldRef.current = loaded ?? createFreshWorld();
+    setSelectedTool(null);
+    activeMinigameRef.current = null;
+    setActiveMinigame(null);
+    setGameOverStats(null);
+    setPauseMenuOpen(false);
     setRuntimeError(null);
     gameAudio.playSelect();
     syncHudFromWorld();
+    setScreenMode('playing');
   }, [syncHudFromWorld]);
+
+  const handleNewGameFromMenu = useCallback(() => {
+    clearSavedGame();
+    worldRef.current = createFreshWorld();
+    setSelectedTool(null);
+    activeMinigameRef.current = null;
+    setActiveMinigame(null);
+    setGameOverStats(null);
+    setPauseMenuOpen(false);
+    setRuntimeError(null);
+    setSavedSummary(null);
+    gameAudio.playSelect();
+    syncHudFromWorld();
+    setScreenMode('playing');
+    persistWorldToStorage(false);
+  }, [persistWorldToStorage, syncHudFromWorld]);
+
+  const handleOpenPauseMenu = useCallback(() => {
+    if (gameOverStats || activeMinigameRef.current) return;
+    persistWorldToStorage(false);
+    setJustSaved(false);
+    gameAudio.playSelect();
+    setPauseMenuOpen(true);
+  }, [gameOverStats, persistWorldToStorage]);
+
+  const handleReturnToMainMenu = useCallback(() => {
+    const w = worldRef.current;
+    if (w.houseHp > 0 && w.survivor.hp > 0) {
+      persistWorldToStorage(false);
+      setSavedSummary(getSavedGameSummary());
+    } else {
+      setSavedSummary(getSavedGameSummary());
+    }
+    setPauseMenuOpen(false);
+    setGameOverStats(null);
+    setSelectedTool(null);
+    activeMinigameRef.current = null;
+    setActiveMinigame(null);
+    gameAudio.playSelect();
+    setScreenMode('menu');
+  }, [persistWorldToStorage]);
 
   const handleToggleMute = useCallback(() => {
     const nowMuted = gameAudio.toggleMute();
     setMuted(nowMuted);
   }, []);
+
+  // Auto-save when tab becomes hidden or page closes while playing
+  useEffect(() => {
+    const saveOnLeave = () => {
+      if (screenModeRef.current === 'playing') {
+        persistWorldToStorage(false);
+      }
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        saveOnLeave();
+      }
+    };
+    window.addEventListener('beforeunload', saveOnLeave);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', saveOnLeave);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [persistWorldToStorage]);
 
   const handleCancelAction = useCallback(() => {
     try {
@@ -643,6 +726,7 @@ export default function App() {
         activeMinigameRef.current = null;
         setActiveMinigame(null);
         syncHudFromWorld();
+        persistWorldToStorage(false);
       } catch {
         const w = worldRef.current;
         w.survivor.working = false;
@@ -652,12 +736,19 @@ export default function App() {
         reportRuntimeError('Erro ao concluir montagem. A partida foi mantida.');
       }
     },
-    [reportRuntimeError, syncHudFromWorld]
+    [persistWorldToStorage, reportRuntimeError, syncHudFromWorld]
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || activeMinigameRef.current || gameOverStats) return;
+      if (e.repeat || screenModeRef.current !== 'playing' || gameOverStats) return;
+      if (pauseMenuOpenRef.current) {
+        if (e.key === 'Escape') {
+          setPauseMenuOpen(false);
+        }
+        return;
+      }
+      if (activeMinigameRef.current) return;
       if (worldRef.current.survivor.retreatTimer > 0) return;
       const targetTag = (e.target as HTMLElement | null)?.tagName;
       if (targetTag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
@@ -931,6 +1022,7 @@ export default function App() {
     let rafId = 0;
     let lastTime = performance.now();
     let hudSyncAcc = 0;
+    let autoSaveAcc = 0;
 
     const applyDamageToSurvivor = (amount: number) => {
       if (!Number.isFinite(amount) || amount <= 0) return;
@@ -996,12 +1088,15 @@ export default function App() {
       lastTime = now;
 
       const w = worldRef.current;
-      w.time += dt;
-
       const paused =
-        Boolean(activeMinigameRef.current) || w.houseHp <= 0 || w.survivor.hp <= 0;
+        screenModeRef.current !== 'playing' ||
+        pauseMenuOpenRef.current ||
+        Boolean(activeMinigameRef.current) ||
+        w.houseHp <= 0 ||
+        w.survivor.hp <= 0;
 
       if (!paused) {
+        w.time += dt;
         try {
         w.stats.elapsedSeconds += dt;
         w.houseAttackFlash = Math.max(0, w.houseAttackFlash - dt * 3);
@@ -1795,8 +1890,16 @@ export default function App() {
         reportRuntimeError('Erro ao desenhar o cenário. A partida continua ativa.');
       }
 
+      if (!paused) {
+        autoSaveAcc += dt;
+        if (autoSaveAcc >= 4.0) {
+          autoSaveAcc = 0;
+          persistWorldToStorage(false);
+        }
+      }
+
       hudSyncAcc += dt;
-      if (hudSyncAcc >= 0.1) {
+      if (hudSyncAcc >= 0.1 && screenModeRef.current === 'playing') {
         hudSyncAcc = 0;
         syncHudFromWorld();
       }
@@ -1806,7 +1909,28 @@ export default function App() {
 
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
-  }, [reportRuntimeError, spawnSingleZombieAt, spawnZombieWave, syncHudFromWorld, triggerPermadeath]);
+  }, [
+    persistWorldToStorage,
+    reportRuntimeError,
+    spawnSingleZombieAt,
+    spawnZombieWave,
+    syncHudFromWorld,
+    triggerPermadeath,
+  ]);
+
+  if (screenMode === 'menu') {
+    return (
+      <StartMenuScreen
+        savedSummary={savedSummary}
+        muted={muted}
+        onContinue={handleContinueFromMenu}
+        onNewGame={handleNewGameFromMenu}
+        onToggleMute={handleToggleMute}
+      />
+    );
+  }
+
+  const pauseCycleInfo = getDayCycleInfo(hudState.cycleElapsed);
 
   return (
     <div className="h-[100dvh] w-screen overflow-hidden flex flex-col bg-[#435B35] relative">
@@ -1823,11 +1947,7 @@ export default function App() {
         day={hudState.day}
         cycleElapsed={hudState.cycleElapsed}
         elapsedSeconds={hudState.elapsedSeconds}
-        muted={muted}
-        justSaved={justSaved}
-        onSave={handleSave}
-        onReset={handleReset}
-        onToggleMute={handleToggleMute}
+        onOpenMenu={handleOpenPauseMenu}
       />
 
       <main
@@ -1880,6 +2000,24 @@ export default function App() {
         onCancelAction={handleCancelAction}
       />
 
+      {pauseMenuOpen && !gameOverStats && !activeMinigame && (
+        <PauseMenuModal
+          day={hudState.day}
+          clockTime={pauseCycleInfo.clockTime}
+          periodLabel={pauseCycleInfo.label}
+          muted={muted}
+          justSaved={justSaved}
+          onResume={() => {
+            gameAudio.playSelect();
+            setPauseMenuOpen(false);
+          }}
+          onToggleMute={handleToggleMute}
+          onSave={handleSave}
+          onRestart={handleReset}
+          onMainMenu={handleReturnToMainMenu}
+        />
+      )}
+
       {activeMinigame && (
         <AssemblyMinigameModal
           request={activeMinigame}
@@ -1888,7 +2026,11 @@ export default function App() {
       )}
 
       {gameOverStats && (
-        <GameOverModal stats={gameOverStats} onRestart={handleReset} />
+        <GameOverModal
+          stats={gameOverStats}
+          onRestart={handleReset}
+          onMainMenu={handleReturnToMainMenu}
+        />
       )}
     </div>
   );
